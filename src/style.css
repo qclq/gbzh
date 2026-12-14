@@ -56,3 +56,15 @@
   header .header-right .el-button { font-size: 12px; padding-inline: 4px; }
   .community-section, .community-recommendations { padding: 14px; }
 }
+
+.session-loading {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 20px;
+}
+.session-loading .el-alert { max-width: 380px; }
+.session-loading p { margin: 0; color: #566c5e; font-size: 14px; }

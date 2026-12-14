@@ -10,14 +10,14 @@ Vue 3 和 Element Plus 提供成员影像馆及管理工作台。Nginx 分发静
 2. 执行 `docker compose up -d --build --wait`。
 3. 打开 [声影](http://localhost:8080)。API 文档位于 [Swagger UI](http://localhost:8080/api/docs)，端口由 `APP_PORT` 控制。
 
-管理员从登录页底部进入，账号为 `gbzh` 和 `gbzs`。成员注册后由管理员审批。2026 级及以后的年级使用五个新栏目，旧年级继续使用历史栏目。管理员可管理推荐、留言墙、精选、弹幕和告别词。
+管理员从登录页底部进入，账号为 `gbzh` 和 `gbzs`。成员注册后由管理员审批。成员登录会话有效期为 7 天，保留网站 Cookie 和数据库卷时，重开浏览器或重启应用可继续登录。2026 级及以后的年级使用五个新栏目，旧年级继续使用历史栏目。管理员可管理推荐、留言墙、精选、弹幕和告别词。
 
 视频上限为 3 GiB，图片和音频各 1 GiB。浏览器同时上传两个文件，每批最多选择十个文件。24 小时内使用相同文件、标题及归档位置可以续传。文件传输完毕后，独立 worker 处理文件，并在页面显示结果。
 
 ## 数据与部署
 
 - 保留 `pg_data`、`minio_data` 和 `backend_uploads` 三个命名卷。生产升级前应对 PostgreSQL 和 MinIO 做同一时间点的备份。
-- 默认仅发布 Nginx 端口。正式部署时启用 HTTPS，设置 `COOKIE_SECURE=true`，并让 `ALLOWED_ORIGINS` 匹配实际访问来源。
+- 默认仅发布 Nginx 端口。正式部署时启用 HTTPS，设置 `COOKIE_SECURE=true`，并让 `ALLOWED_ORIGINS` 匹配实际访问来源。服务器前置代理和 CDN 需要绕过整个 API 路径的 HTTP 缓存。见 [前置代理配置](docs/前置代理配置.md)。
 - `/healthz` 检查入口，`/api/health` 检查 PostgreSQL 和 MinIO。Redis 状态单独显示在 `docker compose ps` 中。
 - 两个副本和 worker 运行在同一 Compose 主机时共享分片卷。跨主机部署需要在相同路径挂载支持原子重命名的共享文件系统。
 

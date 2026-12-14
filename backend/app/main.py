@@ -35,6 +35,7 @@ from .uploads import CHUNK_SIZE, LIMITS, clean_expired, clear_unfinished_objects
 
 MAX_SIZE = max(LIMITS.values())
 COOKIES = {'member': 'shengying_member', 'admin': 'shengying_admin'}
+SESSION_LIFETIMES = {'member': timedelta(days=7), 'admin': timedelta(hours=12)}
 logger = logging.getLogger(__name__)
 
 
@@ -183,6 +184,7 @@ def create_app(settings=None, engine=None, storage=None):
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Referrer-Policy'] = 'same-origin'
         response.headers['Cache-Control'] = 'private, no-store'
+        response.headers['X-Accel-Expires'] = '0'
         return response
 
     def database():
@@ -346,11 +348,12 @@ def create_app(settings=None, engine=None, storage=None):
                 db.execute(delete(LoginSession).where(LoginSession.token_hash == token_hash(old)))
             response.delete_cookie(cookie, path='/api', secure=settings.secure_cookies, samesite='lax')
         token = secrets.token_urlsafe(48)
+        lifetime = SESSION_LIFETIMES[scope]
         db.add(LoginSession(token_hash=token_hash(token), user_id=user.id, scope=scope,
-            expires_at=now() + timedelta(hours=12)))
+            expires_at=now() + lifetime))
         db.commit()
         response.set_cookie(COOKIES[scope], token, httponly=True, secure=settings.secure_cookies,
-            samesite='lax', max_age=43200, path='/api')
+            samesite='lax', max_age=int(lifetime.total_seconds()), path='/api')
         return public_user(user)
 
     @app.post('/api/auth/login')

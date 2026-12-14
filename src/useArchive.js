@@ -2,12 +2,15 @@ import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, bindSession } from './api'
 
+const VIEW_KEY = 'shengying:current-view'
+const STARTUP_RETRY_DELAYS = [1000, 2000, 4000, 8000, 15000]
+
 export function useArchive() {
   const data = ref({ users: [], media: [], comments: [] })
-  const user = ref(null), page = ref('login'), authMode = ref('login'), admin = ref(false)
+  const user = ref(null), page = ref('boot'), authMode = ref('login'), admin = ref(false)
   const year = ref(new Date().getFullYear()), column = ref('总'), years = ref([])
   const query = ref(''), filter = ref('image'), selected = ref(null), mediaUrl = ref('')
-  const uploadOpen = ref(false), authBusy = ref(false), ready = ref(false), connectionError = ref('')
+  const uploadOpen = ref(false), authBusy = ref(false), connectionError = ref('')
   const columnConfig = ref(null), uploadLimits = ref({}), liveUpdate = ref(null)
   const totals = ref({}), kindCounts = ref({}), refreshing = ref(false)
   const mediaOffset = ref(0), mediaHasMore = ref(false)
@@ -30,14 +33,18 @@ export function useArchive() {
   const pending = computed(() => data.value.users.filter(u => u.status === 'pending').length)
 
   let sessionVersion = 0, pageVersion = 0, commentsVersion = 0
-  let stream = null, eventTimer = null, filterTimer = null
+  let stream = null, eventTimer = null, filterTimer = null, bootstrapTimer = null
+  const bootstrapController = new AbortController()
   const authChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('shengying-auth') : null
   if (authChannel) authChannel.onmessage = ({ data: active }) => {
     if (user.value && active !== user.value.id) resetSession()
   }
   const pendingEvents = new Map(), seenEvents = new Set()
 
-  function resetSession() {
+  function resetSession({ keepView = false } = {}) {
+    if (!keepView) {
+      try { sessionStorage.removeItem(VIEW_KEY) } catch { /* Storage can be blocked. */ }
+    }
     sessionVersion++; pageVersion++; commentsVersion++
     stream?.close(); stream = null
     pendingEvents.clear(); seenEvents.clear()
@@ -100,7 +107,7 @@ export function useArchive() {
       const account = await api('/auth/me')
       if (session !== sessionVersion) return
       if (account.id !== user.value?.id || account.role !== user.value?.role) {
-        await enter(account)
+        enter(account)
         return
       }
       user.value = account
@@ -149,38 +156,87 @@ export function useArchive() {
     }
   }
 
-  async function enter(account) {
+  function savedView(account) {
+    try {
+      const view = JSON.parse(sessionStorage.getItem(VIEW_KEY))
+      if (view?.accountId === account.id && view.role === account.role) return view
+    } catch { /* A missing or unavailable snapshot leaves the default view. */ }
+  }
+
+  function enter(account, view) {
     if (user.value) resetSession()
     bindSession(account.id)
     user.value = account; admin.value = account.role === 'admin'
     year.value = account.year; column.value = account.column
-    adminTab.value = 'users'
+    adminTab.value = 'users'; filter.value = 'image'; query.value = ''
     page.value = admin.value ? 'admin' : 'years'
+
+    if (view?.page === 'admin' && admin.value) {
+      if (['users', 'media', 'community'].includes(view.adminTab)) adminTab.value = view.adminTab
+    } else if (view?.page === 'years') {
+      page.value = 'years'
+    } else if (['columns', 'wall'].includes(view?.page) && years.value.includes(view.year)) {
+      year.value = view.year
+      page.value = 'columns'
+      if (view.page === 'wall' && (roster(view.year).includes(view.column) || columnConfig.value.legacy.includes(view.column))) {
+        column.value = view.column
+        if (['image', 'video', 'audio'].includes(view.filter)) filter.value = view.filter
+        if (typeof view.query === 'string') query.value = view.query.slice(0, 120)
+        page.value = 'wall'
+      }
+    }
+
     if (admin.value) resetMusic()
     else void startMusic()
     connect()
   }
 
-  watch([page, year, column, adminTab], () => {
-    if (user.value) void refresh({ clear: true }).catch(fail)
-  })
-  watch([filter, query], () => {
+  watch([page, year, column, adminTab, filter, query], (next, previous) => {
+    if (!user.value) return
+    try {
+      sessionStorage.setItem(VIEW_KEY, JSON.stringify({
+        accountId: user.value.id, role: user.value.role, page: page.value,
+        year: year.value, column: column.value, adminTab: adminTab.value,
+        filter: filter.value, query: query.value.slice(0, 120),
+      }))
+    } catch { /* Navigation still works when storage is blocked. */ }
+
     clearTimeout(filterTimer)
-    if (page.value === 'wall') filterTimer = setTimeout(() => {
-      void refresh({ clear: false }).catch(fail)
-    }, 200)
+    const [view, selectedYear, selectedColumn, tab] = next
+    const [previousView, previousYear, previousColumn, previousTab] = previous
+    if (view !== previousView || selectedYear !== previousYear || selectedColumn !== previousColumn || tab !== previousTab) {
+      void refresh({ clear: true }).catch(fail)
+    } else if (view === 'wall') {
+      filterTimer = setTimeout(() => { void refresh().catch(fail) }, 200)
+    }
   })
   watch(() => form.value.year, () => { form.value.column = '' })
-  async function bootstrap() {
-    connectionError.value = ''; ready.value = false
+
+  async function bootstrap(attempt = 0) {
+    connectionError.value = ''
+    const { signal } = bootstrapController
     try {
-      const config = await api('/config')
+      const [config, account] = await Promise.all([
+        api('/config', { signal }),
+        api('/auth/me', { signal }).catch(error => {
+          if (error.status !== 401) throw error
+          return null
+        }),
+      ])
       years.value = config.years; columnConfig.value = config.column_config; uploadLimits.value = config.upload_limits
-      try { await enter(await api('/auth/me')) } catch (error) { if (error.status !== 401) throw error; resetSession() }
-      ready.value = true
-    } catch (error) { connectionError.value = error.message }
+      if (account) enter(account, savedView(account))
+      else resetSession()
+    } catch (error) {
+      if (signal.aborted) return
+      const delay = STARTUP_RETRY_DELAYS[attempt]
+      if (delay && (!error.status || error.status >= 500)) {
+        bootstrapTimer = setTimeout(() => void bootstrap(attempt + 1), delay)
+      } else {
+        connectionError.value = error.message
+      }
+    }
   }
-  onMounted(bootstrap)
+  onMounted(() => void bootstrap())
 
   async function login() {
     if (authBusy.value) return
@@ -197,7 +253,7 @@ export function useArchive() {
         const account = await api(authMode.value === 'admin' ? '/admin/login' : '/auth/login', {
           method: 'POST', body: { name: form.value.name.trim(), password: form.value.password },
         })
-        form.value.password = ''; await enter(account)
+        form.value.password = ''; enter(account)
         authChannel?.postMessage(account.id)
       }
     } catch (error) { fail(error) } finally { authBusy.value = false }
@@ -334,9 +390,14 @@ export function useArchive() {
     else void startMusic()
   }
   function mute() { muted.value = !muted.value; if (audio) audio.muted = muted.value }
-  onUnmounted(() => { authChannel?.close(); resetSession() })
+  onUnmounted(() => {
+    bootstrapController.abort()
+    clearTimeout(bootstrapTimer)
+    authChannel?.close()
+    resetSession({ keepView: true })
+  })
   return { data, user, page, authMode, admin, year, column, years, query, filter, selected, mediaUrl,
-    uploadOpen, uploadLimits, uploaded, authBusy, ready, connectionError, bootstrap,
+    uploadOpen, uploadLimits, uploaded, authBusy, connectionError, bootstrap,
     columnConfig, registrationColumns, columnChoices, historicColumns, liveUpdate, refreshing, syncView,
     counts, totals, kindCounts, mediaHasMore, loadMore,
     comment, reply, expanded, adminTab, wall, form, items, selectedTypeLabel, galleryTitle, comments, pending, login, logout,
