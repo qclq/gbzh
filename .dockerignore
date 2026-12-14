@@ -1,0 +1,11 @@
+node_modules
+dist
+.npm-cache
+.git
+.venv
+.pytest-tmp
+.pytest_cache
+.env
+backend
+demo-*.png
+*.cjs

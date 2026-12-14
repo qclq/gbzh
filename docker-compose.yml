@@ -1,0 +1,82 @@
+services:
+  frontend:
+    build: .
+    ports:
+      - "${APP_PORT:-8080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks: [app_net]
+  backend:
+    build: ./backend
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB:-shengying}
+      POSTGRES_USER: ${POSTGRES_USER:-shengying}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请先复制 .env.example 为 .env 并配置密码}
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-shengying}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?请配置 MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET: ${MINIO_BUCKET:-shengying}
+      ADMIN_GBZH_PASSWORD: ${ADMIN_GBZH_PASSWORD:?set ADMIN_GBZH_PASSWORD in .env}
+      ADMIN_GBZS_PASSWORD: ${ADMIN_GBZS_PASSWORD:?set ADMIN_GBZS_PASSWORD in .env}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080,http://localhost:4173,http://127.0.0.1:4173}
+      UPLOAD_DIR: /app/uploads
+    volumes: ["backend_uploads:/app/uploads"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      start_period: 30s
+      retries: 10
+    restart: unless-stopped
+    networks: [app_net]
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-shengying}
+      POSTGRES_USER: ${POSTGRES_USER:-shengying}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请先配置 .env}
+    volumes: ["pg_data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    networks: [app_net]
+  minio:
+    build:
+      context: ./deploy
+      dockerfile: minio.Dockerfile
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-shengying}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?请先配置 .env}
+    volumes: ["minio_data:/data"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    networks: [app_net]
+volumes:
+  pg_data:
+  minio_data:
+  backend_uploads:
+networks:
+  app_net:
+    driver: bridge

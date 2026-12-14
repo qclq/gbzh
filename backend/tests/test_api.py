@@ -1,0 +1,180 @@
+import hashlib
+from io import BytesIO
+from pathlib import Path
+from types import SimpleNamespace
+
+from fastapi.testclient import TestClient
+from PIL import Image
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+
+from app.main import create_app, Settings
+from app.models import Base, User
+from app.security import password_hash
+
+
+class FakeStorage:
+    def __init__(self):
+        self.objects = {}
+
+    def initialize(self):
+        pass
+
+    def health(self):
+        pass
+
+    def put(self, key, path, mime):
+        self.objects[key] = (Path(path).read_bytes(), mime)
+
+    def get(self, key, byte_range=None):
+        data, mime = self.objects[key]
+        headers = {}
+        if byte_range:
+            start, end = byte_range.removeprefix('bytes=').split('-')
+            start = int(start or 0)
+            end = int(end or len(data) - 1)
+            if start >= len(data):
+                raise ValueError('range')
+            data = data[start:end + 1]
+            headers['ContentRange'] = f'bytes {start}-{end}/{len(self.objects[key][0])}'
+        return {'Body': BytesIO(data), 'ContentLength': len(data), **headers}
+
+    def delete(self, key):
+        self.objects.pop(key)
+
+
+def make_client(tmp_path):
+    engine = create_engine(f'sqlite:///{tmp_path / "test.db"}', connect_args={'check_same_thread': False})
+    settings = Settings(database_url=f'sqlite:///{tmp_path / "test.db"}', upload_dir=tmp_path / 'uploads',
+        admin_gbzh_password='secret-admin', admin_gbzs_password='secret-two', secure_cookies=False)
+    storage = FakeStorage()
+    return TestClient(create_app(settings, engine, storage)), storage
+
+
+HEADERS = {'X-Requested-With': 'Shengying'}
+
+
+def post(client, path, data):
+    return client.post(path, json=data, headers=HEADERS)
+
+
+def register(client, name):
+    return post(client, '/api/auth/register', {'name': name, 'password': 'memberpass', 'year': 2024, 'column': '总'})
+
+
+def login(client, name, password='memberpass'):
+    return post(client, '/api/auth/login', {'name': name, 'password': password})
+
+
+def admin_login(client, name='gbzh', password='secret-admin'):
+    return post(client, '/api/admin/login', {'name': name, 'password': password})
+
+
+def test_registration_audit_permissions_and_logout(tmp_path):
+    client, _ = make_client(tmp_path)
+    with client:
+        assert client.get('/api/config').json()['columns'][0] == '总'
+        assert register(client, '甲').status_code == 201
+        assert register(client, '甲').status_code == 409
+        assert login(client, '甲').status_code == 403
+        assert client.get('/api/admin/users').status_code == 403
+        assert post(client, '/api/admin/login', {'name': 'gbzh', 'password': 'wrong'}).status_code == 401
+        assert admin_login(client).status_code == 200
+        assert admin_login(client, 'gbzs', 'secret-two').status_code == 200
+        user = client.get('/api/admin/users').json()[0]
+        assert user['status'] == 'pending'
+        assert client.patch(f"/api/admin/users/{user['id']}", json={'status': 'pass'}, headers=HEADERS).status_code == 200
+        assert client.patch(f"/api/admin/users/{user['id']}", json={'status': 'rejected'}, headers=HEADERS).status_code == 409
+        assert login(client, '甲').status_code == 200
+        assert client.get('/api/admin/users').status_code == 403
+        assert client.post('/api/auth/logout', headers=HEADERS).status_code == 200
+        assert client.get('/api/auth/me').status_code == 401
+
+
+def test_upload_resume_media_comments_and_ownership(tmp_path):
+    client, storage = make_client(tmp_path)
+    image = Image.new('RGB', (20, 20), 'green')
+    raw = BytesIO(); image.save(raw, format='PNG'); payload = raw.getvalue()
+    with client:
+        assert register(client, '甲').status_code == 201
+        assert register(client, '乙').status_code == 201
+        assert admin_login(client).status_code == 200
+        for user in client.get('/api/admin/users').json():
+            assert client.patch(f"/api/admin/users/{user['id']}", json={'status': 'pass'}, headers=HEADERS).status_code == 200
+        assert login(client, '甲').status_code == 200
+        intent = {'filename': 'photo.png', 'title': '照片', 'year': 2024, 'column': '总',
+            'size': len(payload), 'sha256': hashlib.sha256(payload).hexdigest()}
+        begin = post(client, '/api/uploads', intent)
+        assert begin.status_code == 201
+        upload_id = begin.json()['id']
+        assert post(client, '/api/uploads', intent).json()['id'] == upload_id
+        assert client.put(f'/api/uploads/{upload_id}/parts/0', files={'file': ('chunk', payload)}, headers=HEADERS).status_code == 200
+        assert client.get(f'/api/uploads/{upload_id}').json()['received'] == [0]
+        done = client.post(f'/api/uploads/{upload_id}/complete', headers=HEADERS)
+        assert done.status_code == 200, done.text
+        media = done.json()
+        assert media['type'] == 'image' and media['url']
+        assert client.post(f'/api/uploads/{upload_id}/complete', headers=HEADERS).status_code == 200
+        assert len(client.get('/api/media?year=2024&column=总').json()) == 1
+        assert client.get(media['file_url']).content == payload
+        assert client.get(media['file_url'], headers={'Range': 'bytes=0-9'}).status_code == 206
+        assert client.get(media['url']).status_code == 200
+        assert client.get(media['file_url'] + '?download=true').headers['content-disposition'].startswith('attachment;')
+        parent = post(client, f"/api/media/{media['id']}/comments", {'text': '第一条'}).json()['id']
+        reply = post(client, f"/api/media/{media['id']}/comments", {'text': '回复', 'parent': parent}).json()['id']
+        assert len(client.get(f"/api/media/{media['id']}/comments").json()) == 2
+        assert login(client, '乙').status_code == 200
+        assert client.delete(f'/api/comments/{parent}', headers=HEADERS).status_code == 403
+        assert client.delete(f"/api/media/{media['id']}", headers=HEADERS).status_code == 403
+        assert client.delete(f'/api/comments/{reply}', headers=HEADERS).status_code == 403
+        assert admin_login(client).status_code == 200
+        assert client.delete(f"/api/admin/media/{media['id']}", headers=HEADERS).status_code == 200
+        assert not storage.objects
+
+
+def test_rejected_user_cannot_reenter_and_csrf(tmp_path):
+    client, _ = make_client(tmp_path)
+    with client:
+        assert client.post('/api/auth/register', json={'name': '甲', 'password': 'memberpass', 'year': 2024, 'column': '总'}).status_code == 403
+        register(client, '甲')
+        admin_login(client)
+        user = client.get('/api/admin/users').json()[0]
+        client.patch(f"/api/admin/users/{user['id']}", json={'status': 'rejected'}, headers=HEADERS)
+        assert login(client, '甲').status_code == 403
+        assert client.get('/api/media').status_code == 200  # admin session remains valid
+
+
+def test_upload_integrity_and_invalid_media(tmp_path):
+    client, storage = make_client(tmp_path)
+    with client:
+        register(client, '甲')
+        admin_login(client)
+        user = client.get('/api/admin/users').json()[0]
+        client.patch(f"/api/admin/users/{user['id']}", json={'status': 'pass'}, headers=HEADERS)
+        login(client, '甲')
+        payload = b'<script>alert(1)</script>'
+        intent = {'filename': 'photo.png', 'title': '伪造图片', 'year': 2024,
+                  'column': '总', 'size': len(payload), 'sha256': hashlib.sha256(payload).hexdigest()}
+        upload_id = post(client, '/api/uploads', intent).json()['id']
+        assert client.put(f'/api/uploads/{upload_id}/parts/0', files={'file': ('chunk', payload)}, headers=HEADERS).status_code == 200
+        assert client.post(f'/api/uploads/{upload_id}/complete', headers=HEADERS).status_code == 415
+        assert not storage.objects
+        assert client.get('/api/media').json() == []
+
+
+def test_existing_legacy_admin_is_retired(tmp_path):
+    engine = create_engine(f'sqlite:///{tmp_path / "migration.db"}', connect_args={'check_same_thread': False})
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        db.add(User(login='gbzh123', name='旧管理员', year=2024, column='总', role='admin',
+                    status='pass', password_hash=password_hash('legacy-test-password')))
+        db.commit()
+    settings = Settings(database_url=f'sqlite:///{tmp_path / "migration.db"}', upload_dir=tmp_path / 'uploads',
+                        admin_gbzh_password='secret-admin', admin_gbzs_password='secret-two')
+    with TestClient(create_app(settings, engine, FakeStorage())) as client:
+        assert admin_login(client).status_code == 200
+        assert admin_login(client, 'gbzs', 'secret-two').status_code == 200
+        assert admin_login(client, 'gbzh123', 'legacy-test-password').status_code == 403
+    with Session(engine) as db:
+        active = db.scalars(select(User).where(User.role == 'admin', User.status == 'pass')).all()
+        assert {u.login for u in active} == {'gbzh', 'gbzs'}

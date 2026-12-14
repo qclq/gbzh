@@ -1,0 +1,98 @@
+import json
+import subprocess
+from pathlib import Path
+import boto3
+import magic
+from botocore.config import Config
+from botocore.exceptions import ClientError
+from fastapi import HTTPException
+from PIL import Image, UnidentifiedImageError
+
+
+class Storage:
+    def __init__(self, endpoint, access_key, secret_key, bucket):
+        self.bucket = bucket
+        self.client = boto3.client('s3', endpoint_url=endpoint,
+            aws_access_key_id=access_key, aws_secret_access_key=secret_key,
+            region_name='us-east-1', config=Config(signature_version='s3v4',
+            s3={'addressing_style': 'path'}, connect_timeout=5, read_timeout=30,
+            retries={'max_attempts': 3}))
+
+    def initialize(self):
+        try:
+            self.client.head_bucket(Bucket=self.bucket)
+        except ClientError as exc:
+            if exc.response['Error']['Code'] not in ('404', 'NoSuchBucket'):
+                raise
+            try:
+                self.client.create_bucket(Bucket=self.bucket)
+            except ClientError as create_exc:
+                if create_exc.response['Error']['Code'] != 'BucketAlreadyOwnedByYou':
+                    raise
+        # A dedicated, private application bucket; never expose direct anonymous reads.
+        try:
+            self.client.delete_bucket_policy(Bucket=self.bucket)
+        except ClientError as exc:
+            if exc.response['Error']['Code'] not in ('NoSuchBucketPolicy', 'NoSuchBucketPolicyError'):
+                raise
+
+    def health(self):
+        self.client.head_bucket(Bucket=self.bucket)
+
+    def put(self, key, path, mime):
+        self.client.upload_file(str(path), self.bucket, key, ExtraArgs={'ContentType': mime})
+
+    def get(self, key, byte_range=None):
+        args = {'Bucket': self.bucket, 'Key': key}
+        if byte_range:
+            args['Range'] = byte_range
+        return self.client.get_object(**args)
+
+    def delete(self, key):
+        self.client.delete_object(Bucket=self.bucket, Key=key)
+
+
+IMAGE_TYPES = {'JPEG': 'image/jpeg', 'PNG': 'image/png', 'WEBP': 'image/webp', 'GIF': 'image/gif'}
+MEDIA_MIMES = {'video/mp4', 'video/quicktime', 'video/webm', 'audio/mpeg',
+    'audio/wav', 'audio/x-wav', 'audio/aac', 'audio/x-m4a', 'audio/mp4', 'audio/webm'}
+
+
+def inspect_media(path: Path):
+    """Determine type from actual bytes. SVG/HTML and fake extensions are rejected."""
+    mime = magic.from_file(str(path), mime=True)
+    thumb = path.with_suffix('.jpg')
+    if mime.startswith('image/'):
+        try:
+            with Image.open(path) as picture:
+                detected = IMAGE_TYPES.get(picture.format)
+                if not detected:
+                    raise ValueError('unsupported image')
+                picture.verify()
+            with Image.open(path) as picture:
+                picture.thumbnail((1000, 1000))
+                picture.convert('RGB').save(thumb, 'JPEG', quality=85)
+            return 'image', detected, thumb
+        except (ValueError, OSError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
+            raise HTTPException(415, '图片格式不支持或文件已损坏') from exc
+    if mime not in MEDIA_MIMES:
+        raise HTTPException(415, '仅支持 JPG、PNG、WebP、GIF、MP4、WebM、MOV、MP3、WAV、AAC、M4A')
+    try:
+        # No network protocols: hostile containers cannot ask ffprobe to fetch remote URLs.
+        result = subprocess.run(['ffprobe', '-v', 'error', '-protocol_whitelist', 'file,pipe',
+            '-show_streams', '-of', 'json', str(path)], capture_output=True, timeout=30, check=True)
+        streams = json.loads(result.stdout)['streams']
+        video = any(s.get('codec_type') == 'video' and not s.get('disposition', {}).get('attached_pic') for s in streams)
+        audio = any(s.get('codec_type') == 'audio' for s in streams)
+        if not (video or audio):
+            raise ValueError('no playable streams')
+        if video:
+            subprocess.run(['ffmpeg', '-v', 'error', '-protocol_whitelist', 'file,pipe', '-i', str(path),
+                '-frames:v', '1', '-vf', 'scale=800:-2', '-y', str(thumb)],
+                capture_output=True, timeout=30, check=True)
+        if not video and mime == 'video/mp4':
+            mime = 'audio/mp4'
+        if not video and mime == 'video/webm':
+            mime = 'audio/webm'
+        return ('video' if video else 'audio'), mime, (thumb if thumb.exists() else None)
+    except (subprocess.SubprocessError, ValueError, KeyError) as exc:
+        raise HTTPException(415, '音视频文件无法识别或已损坏') from exc
