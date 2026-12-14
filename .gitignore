@@ -9,3 +9,4 @@ __pycache__/
 .pytest-tmp/
 *.pyc
 backend/uploads/
+/demo-*.png
