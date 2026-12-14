@@ -1,3 +1,41 @@
+x-api: &api
+  image: ${BACKEND_IMAGE:-gbzh-backend}
+  build: ./backend
+  environment:
+    POSTGRES_HOST: postgres
+    POSTGRES_DB: ${POSTGRES_DB:-shengying}
+    POSTGRES_USER: ${POSTGRES_USER:-shengying}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请先复制 .env.example 为 .env 并配置密码}
+    MINIO_ENDPOINT: http://minio:9000
+    MINIO_ROOT_USER: ${MINIO_ROOT_USER:-shengying}
+    MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?请配置 MINIO_ROOT_PASSWORD}
+    MINIO_BUCKET: ${MINIO_BUCKET:-shengying}
+    ADMIN_GBZH_PASSWORD: ${ADMIN_GBZH_PASSWORD:?set ADMIN_GBZH_PASSWORD in .env}
+    ADMIN_GBZS_PASSWORD: ${ADMIN_GBZS_PASSWORD:?set ADMIN_GBZS_PASSWORD in .env}
+    COOKIE_SECURE: ${COOKIE_SECURE:-false}
+    ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080,http://localhost:4173,http://127.0.0.1:4173}
+    REDIS_URL: ${REDIS_URL-redis://redis:6379/0}
+    REDIS_PASSWORD: ${REDIS_PASSWORD:?请配置 REDIS_PASSWORD}
+    REDIS_PREFIX: ${REDIS_PREFIX:-shengying:v1}
+    QUEUED_UPLOADS: "true"
+    UPLOAD_DIR: /app/uploads
+  volumes: ["backend_uploads:/app/uploads"]
+  depends_on:
+    postgres:
+      condition: service_healthy
+    minio:
+      condition: service_healthy
+    redis:
+      condition: service_started
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)"]
+    interval: 15s
+    timeout: 6s
+    start_period: 30s
+    retries: 10
+  restart: unless-stopped
+  networks: [app_net]
+
 services:
   frontend:
     build: .
@@ -6,6 +44,8 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+      backend_b:
+        condition: service_started
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/healthz"]
       interval: 15s
@@ -14,33 +54,27 @@ services:
     restart: unless-stopped
     networks: [app_net]
   backend:
-    build: ./backend
-    environment:
-      POSTGRES_HOST: postgres
-      POSTGRES_DB: ${POSTGRES_DB:-shengying}
-      POSTGRES_USER: ${POSTGRES_USER:-shengying}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请先复制 .env.example 为 .env 并配置密码}
-      MINIO_ENDPOINT: http://minio:9000
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-shengying}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?请配置 MINIO_ROOT_PASSWORD}
-      MINIO_BUCKET: ${MINIO_BUCKET:-shengying}
-      ADMIN_GBZH_PASSWORD: ${ADMIN_GBZH_PASSWORD:?set ADMIN_GBZH_PASSWORD in .env}
-      ADMIN_GBZS_PASSWORD: ${ADMIN_GBZS_PASSWORD:?set ADMIN_GBZS_PASSWORD in .env}
-      COOKIE_SECURE: ${COOKIE_SECURE:-false}
-      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080,http://localhost:4173,http://127.0.0.1:4173}
-      UPLOAD_DIR: /app/uploads
-    volumes: ["backend_uploads:/app/uploads"]
-    depends_on:
-      postgres:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
+    <<: *api
+  backend_b:
+    <<: *api
+  worker:
+    <<: *api
+    command: ["python", "-m", "app.worker"]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)"]
-      interval: 15s
-      timeout: 10s
-      start_period: 30s
-      retries: 10
+      disable: true
+    depends_on:
+      backend:
+        condition: service_healthy
+  redis:
+    image: redis:7.4.2-alpine
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?请配置 REDIS_PASSWORD}
+    command: ["/bin/sh", "-ec", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --maxmemory 128mb --maxmemory-policy volatile-lru --save '' --appendonly no"]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -qx PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
     restart: unless-stopped
     networks: [app_net]
   postgres:
@@ -58,6 +92,7 @@ services:
     restart: unless-stopped
     networks: [app_net]
   minio:
+    image: ${MINIO_IMAGE:-gbzh-minio}
     build:
       context: ./deploy
       dockerfile: minio.Dockerfile
@@ -73,6 +108,7 @@ services:
       retries: 20
     restart: unless-stopped
     networks: [app_net]
+
 volumes:
   pg_data:
   minio_data:

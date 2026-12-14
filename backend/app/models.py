@@ -1,7 +1,7 @@
 """Relational metadata. Media bytes live in the private S3 bucket."""
 from datetime import datetime, timezone
 from uuid import uuid4
-from sqlalchemy import String, Integer, DateTime, ForeignKey, Boolean, Text, CheckConstraint
+from sqlalchemy import String, Integer, BigInteger, Index, DateTime, ForeignKey, Boolean, Text, CheckConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -51,7 +51,7 @@ class Media(Base):
     thumbnail_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
     mime: Mapped[str] = mapped_column(String(100))
     type: Mapped[str] = mapped_column(String(10))
-    size: Mapped[int] = mapped_column(Integer)
+    size: Mapped[int] = mapped_column(BigInteger)
     year: Mapped[int] = mapped_column(Integer, index=True)
     column: Mapped[str] = mapped_column(String(40), index=True)
     owner: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
@@ -77,8 +77,58 @@ class Upload(Base):
     title: Mapped[str] = mapped_column(String(120))
     year: Mapped[int] = mapped_column(Integer)
     column: Mapped[str] = mapped_column(String(40))
-    size: Mapped[int] = mapped_column(Integer)
+    size: Mapped[int] = mapped_column(BigInteger)
     sha256: Mapped[str] = mapped_column(String(64))
     parts: Mapped[int] = mapped_column(Integer)
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     completed_media: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+class CommunityEntry(Base):
+    __tablename__ = 'community_entries'
+    __table_args__ = (
+        Index('ix_community_scope_kind_visible', 'scope', 'kind', 'visible', 'rank', 'created_at'),
+        Index('ix_community_featured_visible', 'featured', 'visible', 'kind', 'rank', 'created_at'),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    scope: Mapped[str] = mapped_column(String(80))
+    kind: Mapped[str] = mapped_column(String(20))
+    zone: Mapped[str] = mapped_column(String(12))
+    year: Mapped[int | None] = mapped_column(Integer)
+    column: Mapped[str | None] = mapped_column(String(40))
+    user_id: Mapped[str] = mapped_column(ForeignKey('users.id'))
+    author: Mapped[str] = mapped_column(String(80))
+    text: Mapped[str] = mapped_column(Text)
+    title: Mapped[str] = mapped_column(String(120), default='')
+    image_url: Mapped[str] = mapped_column(String(500), default='')
+    link_url: Mapped[str] = mapped_column(String(500), default='')
+    position: Mapped[str] = mapped_column(String(10), default='top')
+    rank: Mapped[int] = mapped_column(Integer, default=0)
+    visible: Mapped[bool] = mapped_column(Boolean, default=True)
+    featured: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class ContentRevision(Base):
+    __tablename__ = 'content_revisions'
+    scope: Mapped[str] = mapped_column(String(80), primary_key=True)
+    version: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+class ModerationLog(Base):
+    __tablename__ = 'moderation_logs'
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    admin_id: Mapped[str] = mapped_column(ForeignKey('users.id'))
+    action: Mapped[str] = mapped_column(String(20))
+    subject: Mapped[str] = mapped_column(String(36))
+    scope: Mapped[str] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class UploadJob(Base):
+    __tablename__ = 'upload_jobs'
+    __table_args__ = (Index('ix_upload_jobs_ready', 'status', 'next_attempt'),)
+    upload_id: Mapped[str] = mapped_column(ForeignKey('uploads.id', ondelete='CASCADE'), primary_key=True)
+    status: Mapped[str] = mapped_column(String(12), default='queued')
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt: Mapped[datetime] = mapped_column(DateTime, default=now)
+    error: Mapped[str | None] = mapped_column(String(250))

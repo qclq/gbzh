@@ -127,6 +127,14 @@ def test_upload_resume_media_comments_and_ownership(tmp_path):
         assert client.delete(f'/api/comments/{parent}', headers=HEADERS).status_code == 403
         assert client.delete(f"/api/media/{media['id']}", headers=HEADERS).status_code == 403
         assert client.delete(f'/api/comments/{reply}', headers=HEADERS).status_code == 403
+        assert login(client, '甲').status_code == 200
+        assert client.delete(f'/api/comments/{parent}', headers=HEADERS).status_code == 200
+        comments = client.get(f"/api/media/{media['id']}/comments").json()
+        deleted = next(row for row in comments if row['id'] == parent)
+        assert deleted['text'] == '该评论已删除' and deleted['name'] == '' and deleted['user'] is None
+        assert next(row for row in comments if row['id'] == reply)['parent'] == parent
+        assert post(client, f"/api/media/{media['id']}/comments", {'text': '继续回复', 'parent': parent}).status_code == 201
+
         assert admin_login(client).status_code == 200
         assert client.delete(f"/api/admin/media/{media['id']}", headers=HEADERS).status_code == 200
         assert not storage.objects

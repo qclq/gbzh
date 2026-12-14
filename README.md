@@ -1,47 +1,44 @@
 # 声影 · 播音中心线上影像纪念平台
 
-依据 [产品策划书](docs/播音中心线上影像纪念平台｜软件产品策划书.md) 实现的四服务应用：Vue 3 + Element Plus、FastAPI、PostgreSQL 16、MinIO、Nginx。
+Vue 3 和 Element Plus 提供成员影像馆及管理工作台。Nginx 分发静态资源并将 API 和 SSE 流量转发到两个 FastAPI 实例。PostgreSQL 存储业务数据、会话及上传任务，MinIO 存储私有媒体，Redis 提供热点内容缓存、限流和跨实例事件转发。
 
-## Docker Compose 启动
+## 本地启动
 
-需要 Docker Engine 与 Docker Compose v2。首次构建需能访问 Docker Hub、GitHub 和 Go 模块源（MinIO 从固定的官方源码版本构建，首次构建可能较久）。
+安装 Docker Desktop 或 Docker Engine 与 Compose v2。首次构建 MinIO 镜像需要访问 Docker Hub、GitHub 和 Go 模块源。
+
+1. 首次启动时，将 [.env.example](.env.example) 复制为 `.env`。升级已有环境时，在现有 `.env` 中增加 `REDIS_PASSWORD`，并保留原有 PostgreSQL 和 MinIO 配置。为两个管理员设置独立密码。
+2. 执行 `docker compose up -d --build --wait`。
+3. 打开 [声影](http://localhost:8080)。API 文档位于 [Swagger UI](http://localhost:8080/api/docs)，端口由 `APP_PORT` 控制。
+
+管理员从登录页底部进入，账号为 `gbzh` 和 `gbzs`。成员注册后由管理员审批。2026 级及以后的年级使用五个新栏目，旧年级继续使用历史栏目。管理员可管理推荐、留言墙、精选、弹幕和告别词。
+
+视频上限为 3 GiB，图片和音频各 1 GiB。浏览器同时上传两个文件，每批最多选择十个文件。24 小时内使用相同文件、标题及归档位置可以续传。文件传输完毕后，独立 worker 处理文件，并在页面显示结果。
+
+## 数据与部署
+
+- 保留 `pg_data`、`minio_data` 和 `backend_uploads` 三个命名卷。生产升级前应对 PostgreSQL 和 MinIO 做同一时间点的备份。
+- 默认仅发布 Nginx 端口。正式部署时启用 HTTPS，设置 `COOKIE_SECURE=true`，并让 `ALLOWED_ORIGINS` 匹配实际访问来源。
+- `/healthz` 检查入口，`/api/health` 检查 PostgreSQL 和 MinIO。Redis 状态单独显示在 `docker compose ps` 中。
+- 两个副本和 worker 运行在同一 Compose 主机时共享分片卷。跨主机部署需要在相同路径挂载支持原子重命名的共享文件系统。
+
+[架构、数据库迁移、回滚和验收报告](docs/重构交付报告.md)
+
+## 开发
 
 ```sh
-cp .env.example .env
-# 编辑 .env，设置 POSTGRES_PASSWORD、MINIO_ROOT_PASSWORD
-# 设置两个管理员密码 ADMIN_GBZH_PASSWORD 和 ADMIN_GBZS_PASSWORD
-docker compose up -d --build
-docker compose ps
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --wait
+npm ci
+npm run dev
 ```
 
-Windows PowerShell 可用 `Copy-Item .env.example .env`。默认访问 http://localhost:8080 。接口文档位于 http://localhost:8080/api/docs ，健康检查位于 `/api/health`。默认仅暴露 Nginx 入口；PostgreSQL、MinIO 和 FastAPI 通过 `app_net` 内网通信。
+Vite 运行在 `127.0.0.1:4173`，通过本机 8000 端口转发 `/api`。后端单独运行时可留空 `REDIS_URL`。需要使用异步上传时设置 `QUEUED_UPLOADS=true`，并通过 `python -m app.worker` 启动 worker。
 
-管理员入口在登录页底部，两个账号是 `gbzh` 和 `gbzs`。密码分别由 `.env` 中的 `ADMIN_GBZH_PASSWORD` 和 `ADMIN_GBZS_PASSWORD` 配置。更改后重启后端会更新密码哈希并撤销旧会话。旧管理员账号在启动时会被停用。正式使用 HTTPS 时设 `COOKIE_SECURE=true`，并将实际访问来源写入 `ALLOWED_ORIGINS`。修改 `APP_PORT` 时也应同步修改该列表。当前版本未提供管理员自助修改密码或数据库迁移工具。
+后端回归测试使用 SQLite 和内存对象存储。在 Windows PowerShell 中运行以下命令。
 
-成员从注册页选择年级、栏目并填写姓名、密码。新成员为待审核状态；管理员通过后才能登录。登录后按年级、栏目浏览、上传、下载、评论和回复。媒体上传采用 5 MiB 分片，断线后在 24 小时内选择同一文件与归档信息可续传；单文件上限 100 MiB。后端按文件实际内容校验常见图片、音视频格式，并为图片/视频生成缩略图。
-
-## 数据与权限
-
-- PostgreSQL 存用户、密码哈希、会话、媒体元数据、评论和分片任务；MinIO 私有桶存文件及缩略图；`backend_uploads` 卷保存未完成的分片。三者使用命名卷，执行 `docker compose down` 不删除数据。不要使用 `down -v`，除非确定要清空所有数据。
-- 浏览器会话使用 HttpOnly Cookie；管理员有独立登录入口和管理员会话，所有管理接口在服务端检查管理员身份。上传、删除评论及媒体读取均在服务端校验身份与归属。写请求使用同源来源检查与自定义请求头；Nginx 对登录注册接口限速。
-- 原先浏览器 localStorage / IndexedDB 的演示数据不会自动迁移。重新部署后，请重新注册和上传需要保留的内容。
-- 如果正式公开部署，请在前方配置 HTTPS 反向代理并备份 PostgreSQL 与 MinIO 数据卷。由于这两个存储相互关联，备份和恢复应保持同一时间点。
-
-## 开发与测试
-
-在 Docker 主机上可用 `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build` 向本机开放开发端口：FastAPI `8000`、PostgreSQL `5432`、MinIO `9000/9001`。前端 `npm install && npm run dev` 使用 Vite 的 `/api` 代理连接本机 8000 端口。
-
-后端测试使用 SQLite 和内存对象存储替身，验证 API、权限、分片上传和文件流：
-
-```sh
+```powershell
 python -m venv .venv
-.venv/Scripts/python -m pip install -r backend/requirements-test.txt  # Windows
-PYTHONPATH=backend .venv/bin/python -m pytest backend/tests -q       # Linux/macOS
-npm install
+.\.venv\Scripts\python.exe -m pip install -r backend/requirements-test.txt
+$env:PYTHONPATH = 'backend'
+.\.venv\Scripts\python.exe -m pytest backend/tests -q
 npm run build
 ```
-
-Windows PowerShell 运行测试：`$env:PYTHONPATH='backend'; .\.venv\Scripts\python.exe -m pytest backend/tests -q --basetemp .pytest-tmp`。
-
-已在 Docker Desktop 上执行 `docker compose up -d --build`，四个服务均通过健康检查。还通过真实 HTTP 接口验证了注册、待审核拦截、管理员审核、成员权限隔离、图片分片上传、私有文件及缩略图读取、Range 分段读取和评论；重启四个容器后，成员、媒体文件和评论仍可读取。测试创建的临时媒体和成员记录已清理。
-前端还通过 Chromium 冒烟检查了成员导航、移动端布局与管理员入口，没有浏览器运行时错误。

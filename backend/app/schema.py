@@ -1,0 +1,26 @@
+from sqlalchemy import text
+
+from .models import Base
+
+
+def initialize_database(engine, configure):
+    with engine.begin() as connection:
+        if engine.dialect.name == 'postgresql':
+            # Serialize DDL and administrator account setup across API replicas.
+            connection.execute(text("SELECT pg_advisory_xact_lock(70432601)"))
+            connection.execute(text("SET LOCAL lock_timeout = '15s'"))
+        Base.metadata.create_all(connection)
+        if engine.dialect.name == 'postgresql':
+            for table in ('uploads', 'media'):
+                dtype = connection.scalar(text("""
+                    SELECT data_type FROM information_schema.columns
+                    WHERE table_schema=current_schema() AND table_name=:table AND column_name='size'
+                """), {'table': table})
+                if dtype == 'integer':
+                    connection.execute(text(f'ALTER TABLE {table} ALTER COLUMN size TYPE BIGINT'))
+            for ddl in (
+                'CREATE INDEX IF NOT EXISTS ix_media_archive_date ON media (year, "column", created_at DESC)',
+                'CREATE INDEX IF NOT EXISTS ix_comments_media_date ON comments (media, created_at)',
+            ):
+                connection.execute(text(ddl))
+        configure(connection)

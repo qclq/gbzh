@@ -72,7 +72,7 @@ def inspect_media(path: Path):
                 picture.thumbnail((1000, 1000))
                 picture.convert('RGB').save(thumb, 'JPEG', quality=85)
             return 'image', detected, thumb
-        except (ValueError, OSError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
+        except (ValueError, OSError, SyntaxError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
             raise HTTPException(415, '图片格式不支持或文件已损坏') from exc
     if mime not in MEDIA_MIMES:
         raise HTTPException(415, '仅支持 JPG、PNG、WebP、GIF、MP4、WebM、MOV、MP3、WAV、AAC、M4A')

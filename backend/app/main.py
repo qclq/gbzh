@@ -1,32 +1,39 @@
+import asyncio
 import hashlib
+import json
 import logging
 import math
 import os
 import re
 import secrets
 import shutil
-from contextlib import asynccontextmanager
+import time
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 from fastapi import FastAPI, Depends, HTTPException, Request, Response, UploadFile, File
+from starlette.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import create_engine, select, delete, text, func
 from sqlalchemy.engine import URL
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
-from .models import Base, User, LoginSession, Media, Comment, Upload, now, uid
+from .models import User, LoginSession, Media, Comment, Upload, UploadJob, ModerationLog, now, uid
 from .security import password_hash, verify_password, token_hash
 from .storage import Storage, inspect_media
 
-COLUMNS = ['总', '读书时间', '新闻纵天下', '天下体育', '男生女生', '英语沙龙',
-           '音乐咖啡屋', '人物访谈', '心理导航', '生活时尚', '神游天下']
-CHUNK_SIZE = 5 * 1024 * 1024
-MAX_SIZE = 100 * 1024 * 1024
+from .archive import LEGACY_COLUMNS, check_archive, column_config, columns_for
+from .community import install_community
+from .runtime import Runtime
+from .schema import initialize_database
+from .uploads import CHUNK_SIZE, LIMITS, clean_expired, clear_unfinished_objects, store_completed, validate_upload
+
+MAX_SIZE = max(LIMITS.values())
 COOKIES = {'member': 'shengying_member', 'admin': 'shengying_admin'}
 logger = logging.getLogger(__name__)
 
@@ -44,6 +51,9 @@ class Settings:
     admin_gbzh_password: str = field(default_factory=lambda: os.getenv('ADMIN_GBZH_PASSWORD', ''))
     admin_gbzs_password: str = field(default_factory=lambda: os.getenv('ADMIN_GBZS_PASSWORD', ''))
     upload_dir: Path = field(default_factory=lambda: Path(os.getenv('UPLOAD_DIR', '/app/uploads')))
+    redis_url: str = field(default_factory=lambda: os.getenv('REDIS_URL', ''))
+    redis_password: str | None = field(default_factory=lambda: os.getenv('REDIS_PASSWORD'))
+    queued_uploads: bool = field(default_factory=lambda: os.getenv('QUEUED_UPLOADS', '').lower() == 'true')
     secure_cookies: bool = field(default_factory=lambda: os.getenv('COOKIE_SECURE', 'false').lower() == 'true')
     allowed_origins: str = field(default_factory=lambda: os.getenv('ALLOWED_ORIGINS', 'http://localhost:8080,http://127.0.0.1:8080,http://localhost:4173,http://127.0.0.1:4173'))
 
@@ -88,13 +98,9 @@ class CommentInput(Input):
     parent: str | None = None
 
 
-def check_archive(year, column):
-    if not 1999 <= year <= datetime.now().year or column not in COLUMNS:
-        raise HTTPException(422, '年级或栏目不在固定列表内')
-
-
 def public_user(user):
-    return {key: getattr(user, key) for key in ('id', 'name', 'year', 'column', 'status', 'role')}
+    profile = {key: getattr(user, key) for key in ('id', 'name', 'year', 'column', 'status', 'role')}
+    return {**profile, 'columns': columns_for(user.year)}
 
 
 def public_media(media, name):
@@ -109,15 +115,13 @@ def public_media(media, name):
 
 def create_app(settings=None, engine=None, storage=None):
     settings = settings or Settings()
-    engine = engine or create_engine(settings.database_url, pool_pre_ping=True)
+    engine = engine or create_engine(settings.database_url, pool_pre_ping=True, pool_size=8, max_overflow=4, pool_timeout=3, pool_recycle=900)
     storage = storage or Storage(settings.endpoint, settings.access_key, settings.secret_key, settings.bucket)
 
-    @asynccontextmanager
-    async def lifespan(app):
-        settings.upload_dir.mkdir(parents=True, exist_ok=True)
-        Base.metadata.create_all(engine)
-        storage.initialize()
-        with Session(engine) as db:
+    runtime = Runtime(settings.redis_url, settings.redis_password)
+
+    def configure(connection):
+        with Session(connection) as db:
             # Configured administrator accounts are the source of truth. Rotate changed
             # passwords and revoke their sessions; retire earlier admin logins.
             accounts = {'gbzh': settings.admin_gbzh_password, 'gbzs': settings.admin_gbzs_password}
@@ -140,15 +144,31 @@ def create_app(settings=None, engine=None, storage=None):
                 retired.status = 'rejected'
                 db.execute(delete(LoginSession).where(LoginSession.user_id == retired.id))
             db.commit()
-            db.execute(delete(LoginSession).where(LoginSession.expires_at < now()))
-            for upload in db.scalars(select(Upload).where(Upload.expires_at < now())):
-                shutil.rmtree(settings.upload_dir / upload.id, ignore_errors=True)
-                db.delete(upload)
-            db.commit()
-        yield
+
+    @asynccontextmanager
+    async def lifespan(app):
+        settings.upload_dir.mkdir(parents=True, exist_ok=True)
+        storage.initialize()
+        initialize_database(engine, configure)
+        runtime.start()
+        with Session(engine) as db:
+            warm_community(db)
+        if not settings.queued_uploads:
+            with Session(engine) as db:
+                clean_expired(db, settings.upload_dir, storage)
+        runtime.loop = asyncio.get_running_loop()
+        relay = asyncio.create_task(runtime.relay())
+        try:
+            yield
+        finally:
+            relay.cancel()
+            with suppress(asyncio.CancelledError):
+                await relay
+            runtime.close()
+            runtime.loop = None
 
     app = FastAPI(title='声影 · 播音中心', version='1.0.0', lifespan=lifespan, docs_url='/api/docs', openapi_url='/api/openapi.json')
-    app.state.engine, app.state.storage = engine, storage
+    app.state.engine, app.state.storage, app.state.runtime = engine, storage, runtime
 
     @app.middleware('http')
     async def csrf_and_headers(request, call_next):
@@ -173,24 +193,31 @@ def create_app(settings=None, engine=None, storage=None):
         token = request.cookies.get(COOKIES[scope])
         if not token:
             return None
-        session = db.get(LoginSession, token_hash(token))
-        if not session or session.scope != scope or session.expires_at <= now():
-            return None
-        user = db.get(User, session.user_id)
-        if not user or user.status != 'pass' or (scope == 'admin') != (user.role == 'admin'):
-            return None
-        return user
+        return db.scalar(select(User).join(LoginSession, LoginSession.user_id == User.id)
+            .where(LoginSession.token_hash == token_hash(token), LoginSession.scope == scope,
+                LoginSession.expires_at > now(), User.status == 'pass',
+                User.role == ('admin' if scope == 'admin' else 'user')))
 
     def current_user(request: Request, db: Session = Depends(database)):
-        user = session_user(request, db, 'admin') or session_user(request, db, 'member')
+        user = session_user(request, db, 'member') or session_user(request, db, 'admin')
         if not user:
             raise HTTPException(401, '请先登录，或登录状态已失效')
+        require_session_match(request, user)
         return user
+
+    def require_session_match(request, user):
+        expected = request.headers.get('x-session-user')
+        if expected and expected != user.id:
+            raise HTTPException(401, '此页面的会话已变更，请重新进入')
+
+    def client_ip(request):
+        return request.client.host if request.client else 'unknown'
 
     def admin_user(request: Request, db: Session = Depends(database)):
         user = session_user(request, db, 'admin')
         if not user:
             raise HTTPException(403, '需要管理员独立登录')
+        require_session_match(request, user)
         return user
 
     def get_media(db, media_id):
@@ -199,22 +226,37 @@ def create_app(settings=None, engine=None, storage=None):
             raise HTTPException(404, '影像不存在')
         return media
 
-    def owned_upload(db, upload_id, user, lock=False):
+    def owned_upload(db, upload_id, user, lock=False, nowait=False):
         statement = select(Upload).where(Upload.id == upload_id)
         if lock:
-            statement = statement.with_for_update()
-        upload = db.scalar(statement)
+            statement = statement.with_for_update(nowait=nowait)
+        try:
+            upload = db.scalar(statement)
+        except OperationalError as exc:
+            if getattr(exc.orig, 'sqlstate', None) != '55P03':
+                raise
+            raise HTTPException(423, '文件正在处理，请稍后重试') from exc
         if not upload or upload.owner != user.id:
             raise HTTPException(404, '上传任务不存在')
         if upload.expires_at < now():
             raise HTTPException(410, '上传任务已过期，请重新上传')
         return upload
 
-    def upload_status(upload):
+    def upload_status(upload, db):
+        job = db.get(UploadJob, upload.id)
+        status = 'completed' if upload.completed_media else job.status if job else 'uploading'
+        if status == 'queued' and engine.dialect.name == 'postgresql':
+            try:
+                with db.begin_nested():
+                    db.execute(select(Upload.id).where(Upload.id == upload.id).with_for_update(nowait=True))
+            except OperationalError as exc:
+                if getattr(exc.orig, 'sqlstate', None) != '55P03':
+                    raise
+                status = 'processing'
         directory = settings.upload_dir / upload.id
         return {'id': upload.id, 'chunk_size': CHUNK_SIZE, 'parts': upload.parts,
             'received': [i for i in range(upload.parts) if (directory / str(i)).exists()],
-            'completed_media': upload.completed_media}
+            'completed_media': upload.completed_media, 'status': status, 'error': job.error if job else None}
 
     @app.get('/api/health')
     def health(db: Session = Depends(database)):
@@ -227,11 +269,56 @@ def create_app(settings=None, engine=None, storage=None):
 
     @app.get('/api/config')
     def config():
-        return {'years': list(range(datetime.now().year, 1998, -1)), 'columns': COLUMNS,
+        return {'years': list(range(datetime.now().year, 1998, -1)), 'columns': LEGACY_COLUMNS,
+            'column_config': column_config(), 'upload_limits': LIMITS,
             'max_upload_size': MAX_SIZE, 'chunk_size': CHUNK_SIZE}
 
+    @app.get('/api/events')
+    async def events(request: Request):
+        def identity():
+            with Session(engine) as db:
+                user = current_user(request, db)
+                return user.id
+
+        owner = await run_in_threadpool(identity)
+        await run_in_threadpool(runtime.allow, 'event-connect', client_ip(request), 45)
+        if len(runtime.subscribers) >= 1000:
+            raise HTTPException(503, '实时连接已达上限，请稍后重试')
+
+        async def stream():
+            queue = asyncio.Queue(maxsize=32)
+            runtime.subscribers.add(queue)
+            deadline = time.monotonic() + 15
+            try:
+                yield 'retry: 4000\ndata: {"type":"resync"}\n\n'
+                while True:
+                    try:
+                        event = await asyncio.wait_for(queue.get(), max(0, deadline - time.monotonic()))
+                    except asyncio.TimeoutError:
+                        try:
+                            if await run_in_threadpool(identity) != owner:
+                                return
+                        except HTTPException:
+                            return
+                        deadline = time.monotonic() + 15
+                        if runtime.connected:
+                            yield ': heartbeat\n\n'
+                        else:
+                            yield 'data: {"type":"resync"}\n\n'
+                        continue
+                    if event.get('owner') in (None, owner):
+                        yield 'data: ' + json.dumps(event, ensure_ascii=False) + '\n\n'
+            finally:
+                runtime.subscribers.discard(queue)
+
+        return StreamingResponse(stream(), media_type='text/event-stream',
+                                 headers={'X-Accel-Buffering': 'no'})
+
+    warm_community = install_community(app, database, current_user, admin_user, runtime)
+
     @app.post('/api/auth/register', status_code=201)
-    def register(body: Registration, db: Session = Depends(database)):
+    def register(body: Registration, request: Request, db: Session = Depends(database)):
+        runtime.allow('register', client_ip(request), 5)
         check_archive(body.year, body.column)
         user = User(login=body.name, name=body.name, year=body.year, column=body.column,
             password_hash=password_hash(body.password), role='user', status='pending')
@@ -244,6 +331,7 @@ def create_app(settings=None, engine=None, storage=None):
         return {'message': '注册成功，请等待管理员审核'}
 
     def authenticate(body, response, request, db, scope):
+        runtime.allow(f'login-{scope}', client_ip(request), 12)
         user = db.scalar(select(User).where(User.login == body.name))
         if not user or not verify_password(body.password, user.password_hash):
             raise HTTPException(401, '账号不存在或密码错误')
@@ -275,6 +363,8 @@ def create_app(settings=None, engine=None, storage=None):
 
     @app.post('/api/auth/logout')
     def logout(request: Request, response: Response, db: Session = Depends(database)):
+        if request.headers.get('x-session-user'):
+            current_user(request, db)
         for cookie in COOKIES.values():
             token = request.cookies.get(cookie)
             if token:
@@ -301,22 +391,42 @@ def create_app(settings=None, engine=None, storage=None):
         user.status = body.status
         if user.status != 'pass':
             db.execute(delete(LoginSession).where(LoginSession.user_id == user.id))
+        db.add(ModerationLog(admin_id=admin.id, action='review', subject=user.id, scope=body.status))
         db.commit()
         return public_user(user)
 
+    @app.get('/api/media/counts')
+    def media_counts(year: int | None = None, column: str | None = None, user: User = Depends(current_user), db: Session = Depends(database)):
+        runtime.allow('archive-counts', user.id, 180)
+        if year is None:
+            query = select(Media.year, func.count()).group_by(Media.year)
+        elif column is None:
+            query = select(Media.column, func.count()).where(Media.year == year).group_by(Media.column)
+        else:
+            query = select(Media.type, func.count()).where(Media.year == year, Media.column == column).group_by(Media.type)
+        return dict(db.execute(query).tuples().all())
+
     @app.get('/api/media')
     def media_list(year: int | None = None, column: str | None = None,
-                   user: User = Depends(current_user), db: Session = Depends(database)):
-        query = select(Media, User.name).join(User, User.id == Media.owner).order_by(Media.created_at.desc())
+                   limit: int | None = None, offset: int = 0, kind: str | None = None,
+                   search: str = '', user: User = Depends(current_user), db: Session = Depends(database)):
+        runtime.allow('media-read', user.id, 200)
+        query = select(Media, User.name).join(User, User.id == Media.owner).order_by(Media.created_at.desc(), Media.id)
+        if limit is not None:
+            query = query.limit(min(max(limit, 1), 101)).offset(max(0, offset))
         if year is not None:
             query = query.where(Media.year == year)
         if column is not None:
             query = query.where(Media.column == column)
+        if kind is not None:
+            query = query.where(Media.type == kind)
+        if search:
+            query = query.where(Media.title.contains(search[:120], autoescape=True))
         return [public_media(m, name) for m, name in db.execute(query)]
 
     @app.get('/api/admin/media')
-    def admin_media(admin: User = Depends(admin_user), db: Session = Depends(database)):
-        return media_list(user=admin, db=db)
+    def admin_media(limit: int | None = None, offset: int = 0, admin: User = Depends(admin_user), db: Session = Depends(database)):
+        return media_list(limit=limit, offset=offset, user=admin, db=db)
 
     def stream_file(media, key, request, download=False, thumbnail=False):
         byte_range = request.headers.get('range')
@@ -348,6 +458,7 @@ def create_app(settings=None, engine=None, storage=None):
     def media_file(media_id: str, request: Request, download: bool = False,
                    user: User = Depends(current_user), db: Session = Depends(database)):
         media = get_media(db, media_id)
+        db.close()
         return stream_file(media, media.object_key, request, download)
 
     @app.get('/api/media/{media_id}/thumbnail')
@@ -355,6 +466,7 @@ def create_app(settings=None, engine=None, storage=None):
         media = get_media(db, media_id)
         if not media.thumbnail_key:
             raise HTTPException(404, '没有缩略图')
+        db.close()
         return stream_file(media, media.thumbnail_key, request, thumbnail=True)
 
     def delete_media(media_id, user, db):
@@ -369,7 +481,10 @@ def create_app(settings=None, engine=None, storage=None):
         db.execute(delete(Comment).where(Comment.media == media.id, Comment.parent.is_not(None)))
         db.execute(delete(Comment).where(Comment.media == media.id))
         db.delete(media)
+        if user.role == 'admin':
+            db.add(ModerationLog(admin_id=user.id, action='delete-media', subject=media_id, scope='media'))
         db.commit()
+        runtime.emit('media', media_id)
         return {'ok': True}
 
     @app.delete('/api/media/{media_id}')
@@ -383,50 +498,61 @@ def create_app(settings=None, engine=None, storage=None):
     @app.get('/api/media/{media_id}/comments')
     def comments(media_id: str, user: User = Depends(current_user), db: Session = Depends(database)):
         get_media(db, media_id)
-        return [{'id': c.id, 'media': c.media, 'user': c.user, 'name': name, 'parent': c.parent,
-            'text': '这条留言已删除' if c.deleted else c.text, 'deleted': c.deleted}
+        runtime.allow('comment-read', user.id, 180)
+        return [{'id': c.id, 'media': c.media, 'user': None if c.deleted else c.user,
+            'name': '' if c.deleted else name, 'parent': c.parent,
+            'text': '该评论已删除' if c.deleted else c.text, 'deleted': c.deleted}
             for c, name in db.execute(select(Comment, User.name).join(User, User.id == Comment.user)
                 .where(Comment.media == media_id).order_by(Comment.created_at))]
 
     @app.post('/api/media/{media_id}/comments', status_code=201)
     def add_comment(media_id: str, body: CommentInput, user: User = Depends(current_user), db: Session = Depends(database)):
         get_media(db, media_id)
+        runtime.allow('comment-write', user.id, 25 if user.role == 'admin' else 12)
         if body.parent:
-            parent = db.get(Comment, body.parent)
-            if not parent or parent.media != media_id or parent.deleted or parent.parent:
-                raise HTTPException(422, '只能回复当前媒体下未删除的主评论')
+            parent = db.scalar(select(Comment).where(Comment.id == body.parent).with_for_update())
+            if not parent or parent.media != media_id or parent.parent:
+                raise HTTPException(422, '只能回复当前媒体下的主评论')
         comment = Comment(media=media_id, user=user.id, text=body.text, parent=body.parent)
         db.add(comment)
         db.commit()
+        runtime.emit('comments', media_id)
         return {'id': comment.id}
 
     @app.delete('/api/comments/{comment_id}')
     def remove_comment(comment_id: str, user: User = Depends(current_user), db: Session = Depends(database)):
-        comment = db.get(Comment, comment_id)
+        comment = db.scalar(select(Comment).where(Comment.id == comment_id).with_for_update())
         if not comment:
             raise HTTPException(404, '评论不存在')
         if comment.user != user.id:
             raise HTTPException(403, '只能删除自己的评论')
+        media_id = comment.media
         comment.text, comment.deleted = '', True
         db.commit()
+        runtime.emit('comments', media_id)
         return {'ok': True}
 
     @app.post('/api/uploads', status_code=201)
     def begin_upload(body: UploadInput, user: User = Depends(current_user), db: Session = Depends(database)):
-        check_archive(body.year, body.column)
+        runtime.allow('upload-start', user.id, 30)
+        validate_upload(body.filename, body.size)
+        db.execute(select(User.id).where(User.id == user.id).with_for_update())
         # Resume the exact same content and destination, without trusting client ownership.
         completed = db.scalar(select(Upload).where(Upload.owner == user.id,
             Upload.sha256 == body.sha256, Upload.filename == body.filename, Upload.size == body.size,
             Upload.year == body.year, Upload.column == body.column, Upload.title == body.title,
             Upload.completed_media.is_not(None), Upload.expires_at > now()))
         if completed and db.get(Media, completed.completed_media):
-            return upload_status(completed)
+            return upload_status(completed, db)
         existing = db.scalar(select(Upload).where(Upload.owner == user.id,
             Upload.sha256 == body.sha256, Upload.filename == body.filename, Upload.size == body.size,
             Upload.year == body.year, Upload.column == body.column, Upload.title == body.title,
             Upload.completed_media.is_(None), Upload.expires_at > now()))
         if existing:
-            return upload_status(existing)
+            return upload_status(existing, db)
+        check_archive(body.year, body.column, historical=db.scalar(select(Media.id)
+            .where(Media.year == body.year, Media.column == body.column).limit(1)) is not None
+            or (user.year == body.year and user.column == body.column))
         count = db.scalar(select(func.count()).select_from(Upload).where(Upload.owner == user.id,
             Upload.completed_media.is_(None), Upload.expires_at > now()))
         if count >= 10:
@@ -435,17 +561,20 @@ def create_app(settings=None, engine=None, storage=None):
             expires_at=now() + timedelta(hours=24))
         db.add(upload)
         db.commit()
-        return upload_status(upload)
+        return upload_status(upload, db)
 
     @app.get('/api/uploads/{upload_id}')
     def get_upload(upload_id: str, user: User = Depends(current_user), db: Session = Depends(database)):
-        return upload_status(owned_upload(db, upload_id, user))
+        runtime.allow('upload-status', user.id, 240)
+        return upload_status(owned_upload(db, upload_id, user), db)
 
     @app.put('/api/uploads/{upload_id}/parts/{part}')
-    def put_part(upload_id: str, part: int, file: UploadFile = File(...),
+    def put_part(upload_id: str, part: int, request: Request, file: UploadFile = File(...),
                  user: User = Depends(current_user), db: Session = Depends(database)):
+        runtime.allow('upload-part', user.id, 480)
         upload = owned_upload(db, upload_id, user, lock=True)
-        if upload.completed_media:
+        job = db.get(UploadJob, upload.id)
+        if upload.completed_media or (job and job.status == 'queued'):
             raise HTTPException(409, '上传已完成')
         if not 0 <= part < upload.parts:
             raise HTTPException(422, '分片编号无效')
@@ -453,20 +582,37 @@ def create_app(settings=None, engine=None, storage=None):
         payload = file.file.read(expected + 1)
         if len(payload) != expected:
             raise HTTPException(422, '分片大小与声明不一致')
+        checksum = request.headers.get('x-part-sha256')
+        if checksum and checksum != hashlib.sha256(payload).hexdigest():
+            raise HTTPException(422, '分片完整性校验失败')
         directory = settings.upload_dir / upload.id
         directory.mkdir(parents=True, exist_ok=True)
         temporary = directory / f'{part}.{uid()}.tmp'
-        temporary.write_bytes(payload)
-        temporary.replace(directory / str(part))
+        target = directory / str(part)
+        if not target.exists() or target.read_bytes() != payload:
+            try:
+                temporary.write_bytes(payload)
+                temporary.replace(target)
+            finally:
+                temporary.unlink(missing_ok=True)
         db.commit()
         return {'part': part, 'received': len(payload)}
 
     @app.delete('/api/uploads/{upload_id}')
     def cancel_upload(upload_id: str, user: User = Depends(current_user), db: Session = Depends(database)):
-        upload = owned_upload(db, upload_id, user, lock=True)
-        shutil.rmtree(settings.upload_dir / upload.id, ignore_errors=True)
+        upload = owned_upload(db, upload_id, user, lock=True, nowait=True)
+        if upload.completed_media:
+            raise HTTPException(409, '文件已完成处理，无法取消上传')
+        try:
+            clear_unfinished_objects(upload, settings.upload_dir, storage)
+        except Exception as exc:
+            logger.exception('Could not cancel upload %s', upload_id)
+            raise HTTPException(503, '暂时无法清理该上传，请稍后重试') from exc
+        db.execute(delete(UploadJob).where(UploadJob.upload_id == upload.id))
         db.delete(upload)
         db.commit()
+        shutil.rmtree(settings.upload_dir / upload_id, ignore_errors=True)
+        runtime.emit('upload', upload_id, owner=user.id)
         return {'ok': True}
 
     @app.post('/api/uploads/{upload_id}/complete')
@@ -478,29 +624,18 @@ def create_app(settings=None, engine=None, storage=None):
         directory = settings.upload_dir / upload.id
         if any(not (directory / str(i)).exists() for i in range(upload.parts)):
             raise HTTPException(409, '分片尚未上传完整')
-        merged = directory / 'merged'
-        digest = hashlib.sha256()
-        with merged.open('wb') as target:
-            for i in range(upload.parts):
-                with (directory / str(i)).open('rb') as source:
-                    while chunk := source.read(1024 * 1024):
-                        digest.update(chunk)
-                        target.write(chunk)
-        if merged.stat().st_size != upload.size or digest.hexdigest() != upload.sha256:
-            raise HTTPException(422, '文件完整性校验失败，请重新上传')
-        kind, mime, thumb = inspect_media(merged)
-        media_id = upload.id  # Stable keys make completion retries idempotent.
-        object_key, thumbnail_key = f'media/{media_id}', f'thumbnails/{media_id}.jpg' if thumb else None
-        storage.put(object_key, merged, mime)
-        if thumb:
-            storage.put(thumbnail_key, thumb, 'image/jpeg')
-        media = Media(id=media_id, title=upload.title, filename=upload.filename,
-            object_key=object_key, thumbnail_key=thumbnail_key, mime=mime, type=kind,
-            size=upload.size, year=upload.year, column=upload.column, owner=user.id)
-        db.add(media)
-        upload.completed_media = media.id
+        if settings.queued_uploads:
+            job = db.get(UploadJob, upload.id)
+            if not job:
+                db.add(UploadJob(upload_id=upload.id))
+            elif job.status == 'failed':
+                job.status, job.error, job.attempts, job.next_attempt = 'queued', None, 0, now()
+            db.commit()
+            return JSONResponse({'id': upload_id, 'status': 'queued'}, status_code=202)
+        media = store_completed(db, upload, directory, storage)
         db.commit()
         shutil.rmtree(directory, ignore_errors=True)
+        runtime.emit('media', media.id)
         return public_media(media, user.name)
 
     return app
