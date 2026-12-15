@@ -128,16 +128,16 @@ export function useArchive() {
         seenEvents.add(event.id)
         if (seenEvents.size > 250) seenEvents.delete(seenEvents.values().next().value)
       }
-      pendingEvents.set(event.type === 'community' ? event.scope : event.type + ':' + (event.subject || ''), event)
+      // Several entries can change in one scope during the same batch.
+      const key = event.type === 'community' ? event.id : event.type + ':' + (event.subject || '')
+      pendingEvents.set(key, event)
       if (!eventTimer) eventTimer = setTimeout(async () => {
         eventTimer = null
         const events = [...pendingEvents.values()]
         pendingEvents.clear()
         const resync = events.some(event => event.type === 'resync')
-        const relevant = events.find(event => event.type === 'community' && event.scope === (
-          page.value === 'years' ? 'home' : page.value === 'columns' ? `selection:${year.value}`
-            : `column:${year.value}:${column.value}`))
-        if (resync || relevant) liveUpdate.value = resync ? { type: 'resync' } : relevant
+        const changes = events.filter(event => event.type === 'community')
+        if (resync || changes.length) liveUpdate.value = { resync, changes }
         try {
           if (resync) await syncView()
           else {

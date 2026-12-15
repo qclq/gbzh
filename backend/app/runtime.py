@@ -162,8 +162,12 @@ class Runtime:
             else:
                 queue.put_nowait(payload)
 
-    def emit(self, event_type, subject, *, owner=None, scope=None):
+    def emit(self, event_type, subject, *, owner=None, scope=None, featured=False, kinds=()):
         event = {'id': uid(), 'type': event_type, 'subject': subject, 'owner': owner, 'scope': scope}
+        if featured:
+            event['featured'] = True
+        if kinds:
+            event['kinds'] = kinds
         if self.loop is not None:
             self.loop.call_soon_threadsafe(self.broadcast, event)
         self.call('publish', self.channel, json.dumps(event))

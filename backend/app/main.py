@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
+from anyio import CancelScope, CapacityLimiter, to_thread
 from fastapi import FastAPI, Depends, HTTPException, Request, Response, UploadFile, File
 from starlette.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -23,7 +24,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
-from .models import User, LoginSession, Media, Comment, Upload, UploadJob, ModerationLog, now, uid
+from .models import User, LoginSession, Media, Comment, CommunityEntry, ContentRevision, Upload, UploadJob, ModerationLog, now, uid
 from .security import password_hash, verify_password, token_hash
 from .storage import Storage, inspect_media
 
@@ -37,6 +38,43 @@ MAX_SIZE = max(LIMITS.values())
 COOKIES = {'member': 'shengying_member', 'admin': 'shengying_admin'}
 SESSION_LIFETIMES = {'member': timedelta(days=7), 'admin': timedelta(hours=12)}
 logger = logging.getLogger(__name__)
+
+
+class MediaStream(StreamingResponse):
+    def __init__(self, body, limiter, **kwargs):
+        self.body = body
+        self.limiter = limiter
+        super().__init__(self.read_chunks(), **kwargs)
+
+    async def read_chunks(self):
+        # Yield a small first block while keeping subsequent reads efficient.
+        size = 32 * 1024
+        while chunk := await to_thread.run_sync(self.body.read, size, limiter=self.limiter):
+            yield chunk
+            size = 256 * 1024
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with CancelScope(shield=True):
+                await to_thread.run_sync(self.body.close, limiter=self.limiter)
+
+
+def media_range(value, size):
+    unsatisfiable = HTTPException(416, '请求的范围超出文件大小',
+                                 headers={'Content-Range': f'bytes */{size}'})
+    match = re.fullmatch(r'bytes=([0-9]{0,19})-([0-9]{0,19})', value, re.IGNORECASE)
+    if not match or not any(match.groups()) or size <= 0:
+        raise unsatisfiable
+    first, last = match.groups()
+    if first:
+        start, end = int(first), min(int(last), size - 1) if last else size - 1
+    else:
+        start, end = max(0, size - int(last)), size - 1
+    if start > end:
+        raise unsatisfiable
+    return f'bytes={start}-{end}' if last else f'bytes={start}-'
 
 
 @dataclass
@@ -148,6 +186,7 @@ def create_app(settings=None, engine=None, storage=None):
 
     @asynccontextmanager
     async def lifespan(app):
+        app.state.media_io = CapacityLimiter(24)
         settings.upload_dir.mkdir(parents=True, exist_ok=True)
         storage.initialize()
         initialize_database(engine, configure)
@@ -303,7 +342,7 @@ def create_app(settings=None, engine=None, storage=None):
                         except HTTPException:
                             return
                         deadline = time.monotonic() + 15
-                        if runtime.connected:
+                        if runtime.connected or not runtime.url:
                             yield ': heartbeat\n\n'
                         else:
                             yield 'data: {"type":"resync"}\n\n'
@@ -431,49 +470,58 @@ def create_app(settings=None, engine=None, storage=None):
     def admin_media(limit: int | None = None, offset: int = 0, admin: User = Depends(admin_user), db: Session = Depends(database)):
         return media_list(limit=limit, offset=offset, user=admin, db=db)
 
-    def stream_file(media, key, request, download=False, thumbnail=False):
-        byte_range = request.headers.get('range')
-        if byte_range and not re.fullmatch(r'bytes=\d*-\d*', byte_range):
+    async def stream_file(media, key, request, download=False, thumbnail=False):
+        byte_range = request.headers.get('range') if request.method == 'GET' and 'if-range' not in request.headers else None
+        if byte_range and not thumbnail:
+            byte_range = media_range(byte_range, media.size)
+        elif byte_range and not re.fullmatch(r'bytes=(?:[0-9]+-[0-9]*|-[0-9]+)', byte_range):
             raise HTTPException(416, '不支持此 Range 请求')
+        disposition = 'attachment' if download else 'inline'
+        headers = {'Accept-Ranges': 'bytes', 'X-Accel-Buffering': 'no',
+                   'Content-Disposition': f"{disposition}; filename*=UTF-8''{quote(media.filename, safe='')}"}
+        if request.method == 'HEAD':
+            return Response(media_type=media.mime, headers={**headers, 'Content-Length': str(media.size)})
+        limiter = request.app.state.media_io
         try:
-            obj = storage.get(key, byte_range)
+            obj = await to_thread.run_sync(storage.get, key, byte_range, limiter=limiter)
         except Exception as exc:
             code = getattr(exc, 'response', {}).get('Error', {}).get('Code')
             if code in ('InvalidRange', '416'):
-                raise HTTPException(416, '请求的范围超出文件大小', headers={'Content-Range': f'bytes */{media.size}'})
+                headers = {} if thumbnail else {'Content-Range': f'bytes */{media.size}'}
+                raise HTTPException(416, '请求的范围超出文件大小', headers=headers) from exc
             logger.exception('Media read failed')
-            raise HTTPException(503, '文件暂时无法读取，请稍后重试')
-        def chunks():
-            try:
-                while chunk := obj['Body'].read(128 * 1024):
-                    yield chunk
-            finally:
-                obj['Body'].close()
-        headers = {'Accept-Ranges': 'bytes', 'Content-Length': str(obj['ContentLength'])}
+            raise HTTPException(503, '文件暂时无法读取，请稍后重试') from exc
+        headers['Content-Length'] = str(obj['ContentLength'])
         if obj.get('ContentRange'):
             headers['Content-Range'] = obj['ContentRange']
-        disposition = 'attachment' if download else 'inline'
-        headers['Content-Disposition'] = f"{disposition}; filename*=UTF-8''{quote(media.filename, safe='')}"
-        return StreamingResponse(chunks(), status_code=206 if obj.get('ContentRange') else 200,
+        return MediaStream(obj['Body'], limiter, status_code=206 if obj.get('ContentRange') else 200,
             media_type='image/jpeg' if thumbnail else media.mime, headers=headers)
 
-    @app.get('/api/media/{media_id}/file')
-    def media_file(media_id: str, request: Request, download: bool = False,
-                   user: User = Depends(current_user), db: Session = Depends(database)):
+    def media_metadata(media_id, db, thumbnail=False):
         media = get_media(db, media_id)
+        if thumbnail and not media.thumbnail_key:
+            raise HTTPException(404, '没有缩略图')
+        # Return loaded metadata and release the connection before any storage I/O.
         db.close()
-        return stream_file(media, media.object_key, request, download)
+        return media
+
+    @app.head('/api/media/{media_id}/file', include_in_schema=False)
+    @app.get('/api/media/{media_id}/file')
+    async def media_file(media_id: str, request: Request, download: bool = False,
+                         user: User = Depends(current_user), db: Session = Depends(database)):
+        media = await run_in_threadpool(media_metadata, media_id, db)
+        return await stream_file(media, media.object_key, request, download)
 
     @app.get('/api/media/{media_id}/thumbnail')
-    def thumbnail(media_id: str, request: Request, user: User = Depends(current_user), db: Session = Depends(database)):
-        media = get_media(db, media_id)
-        if not media.thumbnail_key:
-            raise HTTPException(404, '没有缩略图')
-        db.close()
-        return stream_file(media, media.thumbnail_key, request, thumbnail=True)
+    async def thumbnail(media_id: str, request: Request, user: User = Depends(current_user),
+                        db: Session = Depends(database)):
+        media = await run_in_threadpool(media_metadata, media_id, db, True)
+        return await stream_file(media, media.thumbnail_key, request, thumbnail=True)
 
     def delete_media(media_id, user, db):
-        media = get_media(db, media_id)
+        media = db.get(Media, media_id, with_for_update=True)
+        if media is None:
+            raise HTTPException(404, '媒体不存在')
         if media.owner != user.id and user.role != 'admin':
             raise HTTPException(403, '只能删除自己上传的媒体')
         # Keep metadata if object storage fails, allowing a safe retry.
@@ -483,6 +531,9 @@ def create_app(settings=None, engine=None, storage=None):
         # Remove replies before parents (portable across databases).
         db.execute(delete(Comment).where(Comment.media == media.id, Comment.parent.is_not(None)))
         db.execute(delete(Comment).where(Comment.media == media.id))
+        scope = f'media:{media.id}'
+        db.execute(delete(CommunityEntry).where(CommunityEntry.scope == scope))
+        db.execute(delete(ContentRevision).where(ContentRevision.scope == scope))
         db.delete(media)
         if user.role == 'admin':
             db.add(ModerationLog(admin_id=user.id, action='delete-media', subject=media_id, scope='media'))

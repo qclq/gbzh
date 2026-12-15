@@ -9,7 +9,7 @@ import { api } from './api'
 
 const props = defineProps({ years: Array, columnConfig: Object })
 const kinds = { recommendation: '推荐', message: '留言', danmaku: '弹幕', farewell: '告别词' }
-const zones = { home: '主页', selection: '栏目选择页', column: '栏目详情页' }
+const zones = { home: '主页', selection: '栏目选择页', column: '栏目详情页', media: '媒体' }
 const kind = ref('recommendation'), featured = ref(false), year = ref(null), column = ref('')
 const page = ref(0), records = ref([]), edit = ref(null), rowId = ref('')
 const loading = ref(false), saving = ref(false), error = ref('')
@@ -51,16 +51,17 @@ function open(row) {
   error.value = ''
   rowId.value = row?.id || ''
   edit.value = row ? { ...row } : { kind: kind.value, zone: kind.value === 'farewell' ? 'column' : 'home',
-    title: '', text: '', image_url: '', link_url: '', year: null, column: null,
+    title: '', text: '', image_url: '', link_url: '', year: null, column: null, media_id: null,
     position: 'top', rank: 0, featured: false, visible: true }
 }
 
 async function save() {
   if (saving.value) return
   saving.value = true
-  const { id, author, ...body } = edit.value
-  if (body.zone === 'home') body.year = null
+  const { id, author, created_at, ...body } = edit.value
+  if (['home', 'media'].includes(body.zone)) body.year = null
   if (body.zone !== 'column') body.column = null
+  if (body.zone !== 'media') body.media_id = null
   try {
     await api(`/admin/community${id ? '/' + id : ''}`, { method: id ? 'PUT' : 'POST', body })
     edit.value = null
@@ -99,7 +100,7 @@ defineExpose({ refresh })
     <p v-if="error && !edit" role="alert">{{ error }}</p>
     <el-table :data="records" v-loading="loading">
       <el-table-column label="内容" min-width="160"><template #default="{ row }">{{ row.title || row.text }}</template></el-table-column>
-      <el-table-column label="范围" min-width="135"><template #default="{ row }">{{ [zones[row.zone], row.year, row.column].filter(Boolean).join(' · ') }}</template></el-table-column>
+      <el-table-column label="范围" min-width="135" show-overflow-tooltip><template #default="{ row }">{{ [zones[row.zone], row.year, row.column, row.media_id].filter(Boolean).join(' · ') }}</template></el-table-column>
       <el-table-column label="状态" width="100"><template #default="{ row }">{{ row.visible ? '显示' : '隐藏' }}{{ row.featured ? ' · 精选' : '' }}</template></el-table-column>
       <el-table-column label="操作" width="130"><template #default="{ row }">
         <el-button text @click="open(row)">编辑</el-button><el-button text type="danger" @click="remove(row)">删除</el-button>
@@ -119,10 +120,16 @@ defineExpose({ refresh })
         <el-form-item label="跳转 HTTPS 地址"><el-input v-model="edit.link_url" /></el-form-item>
       </template>
       <el-form-item label="正文"><el-input v-model="edit.text" type="textarea" maxlength="800" /></el-form-item>
-      <el-form-item v-if="edit.kind === 'message'" label="展示范围">
-        <el-select v-model="edit.zone" @change="edit.column = null"><el-option v-for="(label, key) in zones" :key="key" :label="label" :value="key" /></el-select>
+      <el-form-item v-if="['message', 'danmaku'].includes(edit.kind)" label="展示范围">
+        <el-select v-model="edit.zone" @change="edit.column = null">
+          <el-option v-for="key in (edit.kind === 'danmaku' ? Object.keys(zones) : ['home', 'selection', 'column'])"
+            :key="key" :label="zones[key]" :value="key" />
+        </el-select>
       </el-form-item>
-      <el-form-item v-if="edit.zone !== 'home'" label="年级">
+      <el-form-item v-if="edit.zone === 'media'" label="媒体 ID">
+        <el-input v-model="edit.media_id" maxlength="36" />
+      </el-form-item>
+      <el-form-item v-if="['selection', 'column'].includes(edit.zone)" label="年级">
         <el-select v-model="edit.year" @change="edit.column = null"><el-option v-for="y in years" :key="y" :value="y" :label="y + ' 级'" /></el-select>
       </el-form-item>
       <el-form-item v-if="edit.zone === 'column'" label="栏目">

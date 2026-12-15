@@ -23,4 +23,7 @@ def initialize_database(engine, configure):
                 'CREATE INDEX IF NOT EXISTS ix_comments_media_date ON comments (media, created_at)',
             ):
                 connection.execute(text(ddl))
+        connection.execute(text(
+            'CREATE INDEX IF NOT EXISTS ix_community_wall_cursor ON community_entries '
+            '(scope, kind, visible, rank, created_at DESC, id DESC)'))
         configure(connection)

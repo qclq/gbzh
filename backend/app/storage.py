@@ -15,7 +15,7 @@ class Storage:
         self.client = boto3.client('s3', endpoint_url=endpoint,
             aws_access_key_id=access_key, aws_secret_access_key=secret_key,
             region_name='us-east-1', config=Config(signature_version='s3v4',
-            s3={'addressing_style': 'path'}, connect_timeout=5, read_timeout=30,
+            s3={'addressing_style': 'path'}, connect_timeout=5, read_timeout=30, max_pool_connections=32,
             retries={'max_attempts': 3}))
 
     def initialize(self):
