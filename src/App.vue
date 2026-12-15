@@ -1,5 +1,5 @@
 <script setup>
-import {Picture, VideoCamera, Headset, Plus, ArrowRight, Search, Close, Microphone, SwitchButton, User, FolderOpened, VideoPlay, VideoPause} from '@element-plus/icons-vue'
+import {Picture, VideoCamera, Headset, Plus, ArrowRight, Search, Close, Microphone, SwitchButton, Lock, User, FolderOpened, VideoPlay, VideoPause} from '@element-plus/icons-vue'
 import {useArchive} from './useArchive'
 import { computed, defineAsyncComponent, ref } from 'vue'
 import { communityScope } from './useCommunityFeed'
@@ -14,6 +14,8 @@ const UploadDialog = defineAsyncComponent(() => import('./UploadDialog.vue'))
 
 const { data, user, page, authMode, admin, year, column, years, query, filter, selected, mediaUrl,
   uploadOpen, uploadLimits, uploaded, authBusy, connectionError, bootstrap,
+  rememberAccount, updateRememberedAccount, setAuthMode, passwordOpen, passwordBusy,
+  passwordForm, changePassword, clearPasswordForm, updateMemberAccess,
   columnConfig, registrationColumns, columnChoices, historicColumns, liveUpdate, refreshing, syncView,
   counts, totals, kindCounts, mediaHasMore, loadMore,
   comment, reply, expanded, adminTab, wall, form, items, selectedTypeLabel, galleryTitle, comments, pending, login, logout,
@@ -62,7 +64,40 @@ function cancelPull() {
 }
 </script>
 
+<style scoped>
+.remember-account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  min-height: 44px;
+  margin: -8px 0 10px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.remember-account input {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--el-color-primary);
+}
+</style>
+
 <template>
+ <el-dialog v-model="passwordOpen" title="修改密码" width="min(92vw, 420px)"
+    :close-on-click-modal="!passwordBusy" :close-on-press-escape="!passwordBusy"
+    :show-close="!passwordBusy" @closed="clearPasswordForm">
+   <p>密码更新后，所有设备都需要重新登录。</p>
+   <el-form label-position="top" :disabled="passwordBusy" @submit.prevent="changePassword">
+     <el-form-item label="当前密码">
+       <el-input v-model="passwordForm.current_password" type="password" autocomplete="current-password" show-password/>
+     </el-form-item>
+     <el-form-item label="新密码">
+       <el-input v-model="passwordForm.new_password" type="password" autocomplete="new-password" show-password maxlength="128"/>
+     </el-form-item>
+     <el-button type="primary" native-type="submit" :loading="passwordBusy">更新密码</el-button>
+   </el-form>
+ </el-dialog>
  <div v-if="page==='boot'" class="session-loading">
   <template v-if="connectionError">
    <el-alert :title="connectionError" type="error" :closable="false" />
@@ -72,10 +107,16 @@ function cancelPull() {
  </div>
  <div v-else-if="page==='login'" class="auth-shell">
   <div class="auth-story"><div class="brand"><span class="brand-icon">声</span><div>声影<span>播音中心 · 影像纪念馆</span></div></div><div class="auth-copy"><div class="eyebrow">OUR VOICES. OUR STORIES.</div><h1>有些声音，<br>值得被一直记得。</h1><p>从第一次试音，到最后一次说再见。<br>把我们的故事，留在这里。</p><img src="/art/studio.svg" alt="播音室插画"><span class="caption">每一帧，都是青春的回响。 / EST. 1999</span></div></div>
-  <div class="auth-panel"><div class="auth-top">播音中心内部成员空间 <span>✳</span></div><div class="auth-form"><div class="eyebrow">WELCOME BACK</div><h2>{{authMode==='register'?'让故事，有你的名字':authMode==='admin'?'管理我们的共同记忆':'好久不见，老朋友。'}}</h2><p>登录声影，重逢那些闪闪发光的日子。</p><el-form label-position="top" @submit.prevent="login()"><div class="form-row" v-if="authMode==='register'"><el-form-item label="所属年级"><el-select v-model="form.year" placeholder="请选择您所属年纪"><el-option v-for="y in years" :key="y" :value="y" :label="y+' 级'"/></el-select></el-form-item><el-form-item label="所属栏目"><el-select v-model="form.column" placeholder="请选择栏目"><el-option v-for="c in registrationColumns.filter(item=>item!=='总')" :key="c" :value="c"/></el-select></el-form-item></div><el-form-item :label="authMode==='admin'?'管理员账号':'姓名'"><el-input v-model="form.name" placeholder="请输入你的姓名 / 账号" size="large"/></el-form-item><el-form-item label="密码"><el-input v-model="form.password" type="password" show-password placeholder="请输入密码" size="large"/></el-form-item><el-button native-type="submit" :loading="authBusy" type="primary" size="large" class="full">{{authMode==='register'?'提交注册申请':'进入声影'}} <el-icon><ArrowRight/></el-icon></el-button></el-form><button class="text-button auth-switch" @click="authMode=authMode==='register'?'login':'register'">{{authMode==='register'?'已有账号？返回登录':'还没加入？注册成为成员 →'}}</button><div class="demo-entry"><span>每一份记忆，都值得认真保管。</span><small>新成员注册后，需由管理员审核通过方可登录。</small></div></div><button class="text-button" @click="authMode=authMode==='admin'?'login':'admin'">{{authMode==='admin'?'返回成员登录':'管理员入口 ↗'}}</button></div>
+  <div class="auth-panel"><div class="auth-top">播音中心内部成员空间 <span>✳</span></div><div class="auth-form"><div class="eyebrow">WELCOME BACK</div><h2>{{authMode==='register'?'让故事，有你的名字':authMode==='admin'?'管理我们的共同记忆':'好久不见，老朋友。'}}</h2><p>登录声影，重逢那些闪闪发光的日子。</p><el-form label-position="top" :disabled="authBusy" @submit.prevent="login()"><div class="form-row" v-if="authMode==='register'"><el-form-item label="所属年级"><el-select v-model="form.year" placeholder="请选择您所属年纪"><el-option v-for="y in years" :key="y" :value="y" :label="y+' 级'"/></el-select></el-form-item><el-form-item label="所属栏目"><el-select v-model="form.column" placeholder="请选择栏目"><el-option v-for="c in registrationColumns.filter(item=>item!=='总')" :key="c" :value="c"/></el-select></el-form-item></div><el-form-item :label="authMode==='admin'?'管理员账号':'姓名'"><el-input v-model="form.name" autocomplete="username" placeholder="请输入你的姓名 / 账号" size="large"/></el-form-item><el-form-item label="密码"><el-input v-model="form.password" type="password" :autocomplete="authMode==='register'?'new-password':'current-password'" show-password placeholder="请输入密码" size="large"/></el-form-item>
+    <label v-if="authMode==='login'" class="remember-account">
+      <input type="checkbox" :checked="rememberAccount" :disabled="authBusy"
+        @change="updateRememberedAccount($event.target.checked)">
+      记住该账号
+    </label>
+    <el-button native-type="submit" :loading="authBusy" type="primary" size="large" class="full">{{authMode==='register'?'提交注册申请':'进入声影'}} <el-icon><ArrowRight/></el-icon></el-button></el-form><button class="text-button auth-switch" :disabled="authBusy" @click="setAuthMode(authMode==='register'?'login':'register')">{{authMode==='register'?'已有账号？返回登录':'还没加入？注册成为成员 →'}}</button><div class="demo-entry"><span>每一份记忆，都值得认真保管。</span><small>新成员注册后，需由管理员审核通过方可登录。</small></div></div><button class="text-button" :disabled="authBusy" @click="setAuthMode(authMode==='admin'?'login':'admin')">{{authMode==='admin'?'返回成员登录':'管理员入口 ↗'}}</button></div>
  </div>
  <div v-else class="app-shell">
-  <aside class="sidebar"><div class="brand"><span class="brand-icon">声</span><div>声影<span>播音中心影像纪念馆</span></div></div><div class="nav-label">我们的记忆 / MEMORIES</div><button class="nav-item" :class="{active:page!=='admin'}" @click="page='years'"><el-icon><FolderOpened/></el-icon> 影像纪念馆 <span>↗</span></button><button v-if="admin" class="nav-item" :class="{active:page==='admin'}" @click="page='admin'"><el-icon><User/></el-icon> 管理工作台 <b>{{pending}}</b></button><div class="side-note"><p>让声音有迹可循，<br>让青春有处安放。</p><div class="line-art" aria-hidden="true"><i v-for="(height,index) in [8,16,11,22,13,27,19,12,24,15,9,18]" :key="index" :style="{height:height+'px'}"></i></div><small>始于 1999，故事仍在继续</small></div><div class="sidebar-bottom"><div class="avatar">{{user.name.slice(-2)}}</div><div><strong>{{user.name}}</strong><small>{{admin?'管理员':'播音中心 · 成员'}}</small></div><button class="icon-button" @click="logout" aria-label="退出登录"><el-icon><SwitchButton/></el-icon></button></div></aside>
+  <aside class="sidebar"><div class="brand"><span class="brand-icon">声</span><div>声影<span>播音中心影像纪念馆</span></div></div><div class="nav-label">我们的记忆 / MEMORIES</div><button class="nav-item" :class="{active:page!=='admin'}" @click="page='years'"><el-icon><FolderOpened/></el-icon> 影像纪念馆 <span>↗</span></button><button v-if="admin" class="nav-item" :class="{active:page==='admin'}" @click="page='admin'"><el-icon><User/></el-icon> 管理工作台 <b>{{pending}}</b></button><div class="side-note"><p>让声音有迹可循，<br>让青春有处安放。</p><div class="line-art" aria-hidden="true"><i v-for="(height,index) in [8,16,11,22,13,27,19,12,24,15,9,18]" :key="index" :style="{height:height+'px'}"></i></div><small>始于 1999，故事仍在继续</small></div><div class="sidebar-bottom"><div class="avatar">{{user.name.slice(-2)}}</div><div><strong>{{user.name}}</strong><small>{{admin?'管理员':'播音中心 · 成员'}}</small></div><button v-if="!admin" class="icon-button" @click="passwordOpen=true" aria-label="修改密码" title="修改密码"><el-icon><Lock/></el-icon></button><button class="icon-button" @click="logout" aria-label="退出登录"><el-icon><SwitchButton/></el-icon></button></div></aside>
   <main @touchstart.passive="pullStart" @touchmove.passive="pullMove" @touchend.passive="pullEnd" @touchcancel="cancelPull"><header><div class="breadcrumb"><span @click="page='years'">影像纪念馆</span><template v-if="page==='columns'||page==='wall'"> <i>/</i> <span @click="page='columns'">{{year}} 级</span></template><template v-if="page==='wall'"><i>/</i><b>{{column==='总'?'年级总览':column}}</b></template><template v-if="page==='admin'"><i>/</i>管理工作台</template></div><div class="header-right"><span class="live-dot"></span> 青春永不散场 <el-button text :loading="refreshing" @click="refreshPage">刷新页面数据</el-button></div></header>
   <div v-if="pull || refreshing" class="refresh-status" role="status">{{ refreshing ? "正在刷新…" : pull >= 72 ? "松开刷新" : "下拉刷新" }}</div>
   <div class="content">
@@ -96,7 +137,17 @@ function cancelPull() {
    <template v-if="page==='years'"><div class="year-feature" @click="chooseYear(2024)"><div><span class="tag">重逢记忆 · 时光馆藏</span><h2>2024<br><span>声音相遇的那一年</span></h2><p>推开播音室的门，故事从这里开始。</p><el-button round>翻开这本纪念册 →</el-button></div><img src="/art/studio.svg" alt="温暖的播音室"></div><div class="section-title"><h3>时光索引</h3><span>1999 — {{years[0]}} · 共 {{years.length}} 届</span></div><div class="year-grid"><button v-for="y in years" :key="y" @click="chooseYear(y)"><strong>{{y}}</strong><span>级 <i>↗</i></span><small>{{totals[y] || 0}} 份记忆</small></button></div></template>
    <template v-if="page==='columns'"><div class="section-title"><h3>选择一个栏目</h3><el-button text @click="page='years'">← 重新选择年级</el-button></div><div class="column-grid"><button v-for="(c,i) in columnChoices" :key="c" @click="chooseColumn(c)"><span class="column-number">{{String(i+1).padStart(2,'0')}} /</span><el-icon><Microphone/></el-icon><h2>{{c==='总'?'年级总览':c}}</h2><p>{{totals[c] || 0}} 份记忆 <span>{{ historicColumns.includes(c) ? "历史归档" : "进入频道" }} ↗</span></p></button></div></template>
    <template v-if="page==='wall'"><div class="collection-banner"><div><span class="tag">{{year}} 级 · {{column==='总'?'年级总览':column}}</span><h2>青春有声，记忆有影。</h2><p>把转瞬即逝的日常，变成来日方长的珍藏。</p><div class="collection-meta"><span>我们一起，记录了 {{counts}} 个瞬间</span></div></div><div class="banner-art"><span>ON AIR</span><div>1999<span>—</span>{{year}}</div><small>THE VOICES STAY. THE STORIES GO ON.</small></div></div><div class="toolbar"><nav class="filters" aria-label="媒体分类"><button v-for="f in [{id:'image',label:'照片',icon:Picture},{id:'video',label:'视频',icon:VideoCamera},{id:'audio',label:'音频',icon:Headset}]" :key="f.id" :class="{selected:filter===f.id}" :aria-current="filter===f.id?'page':undefined" @click="filter=f.id"><el-icon><component :is="f.icon"/></el-icon>{{f.label}} <span>{{kindCounts[f.id] || 0}}</span></button></nav><el-input v-model="query" placeholder="寻找某个瞬间…" :prefix-icon="Search" clearable class="search"/></div><div class="section-title"><h3>{{galleryTitle}} <span> / {{items.length}} 个瞬间</span></h3><div v-if="items.length" class="scroll-controls"><small>向右滑动，慢慢回忆</small><button aria-label="向左滚动" @click="wall?.scrollBy({left:-340,behavior:'smooth'})">←</button><button aria-label="向右滚动" @click="wall?.scrollBy({left:340,behavior:'smooth'})">→</button></div></div><div ref="wall" class="media-wall"><button v-for="(m,i) in items" :key="m.id" class="memory-card" @click="preview(m)"><div class="memory-image" :class="'tone-'+i"><img v-if="m.url" :src="m.url" :alt="m.title" loading="lazy"><div v-else class="media-placeholder"><el-icon><component :is="m.type==='video'?VideoCamera:m.type==='audio'?Headset:Picture"/></el-icon><span>{{m.type==='video'?'影像故事':m.type==='audio'?'声音记忆':'我的照片'}}</span></div><span class="media-type">{{m.type==='image'?'PHOTO':m.type==='video'?'VIDEO':'AUDIO'}}</span><span class="photo-author"><span>◉</span> {{m.name}}</span></div><div class="card-caption"><small>{{m.date.replaceAll('-',' . ')}}</small><h3>{{m.title}}</h3><div><span>{{year}} 级 · {{m.column==='总'?'年级总览':m.column}}</span><span>↗</span></div></div></button><div v-if="!items.length" class="empty-category">{{query?'没有找到相关'+selectedTypeLabel:'暂无'+selectedTypeLabel}}</div></div><el-button v-if="mediaHasMore" :loading="refreshing" @click="loadMore">加载更多</el-button><div class="wall-footer"><span>✳ 每一个平凡瞬间，都值得被珍藏。</span><span>COLLECT MOMENTS, KEEP MEMORIES.</span></div></template>
-   <template v-if="page==='admin'"><div class="admin-tabs"><el-button :type="adminTab==='users'?'primary':'default'" @click="adminTab='users'">成员审核 · {{pending}} 待处理</el-button><el-button :type="adminTab==='media'?'primary':'default'" @click="adminTab='media'">全部媒体</el-button><el-button :type="adminTab==='community'?'primary':'default'" @click="adminTab='community'">内容管理</el-button></div><el-table v-if="adminTab==='users'" :data="data.users"><el-table-column prop="name" label="姓名"/><el-table-column prop="year" label="年级"/><el-table-column prop="column" label="栏目"/><el-table-column label="状态"><template #default="{row}"><el-tag :type="row.status==='pass'?'success':row.status==='pending'?'warning':'danger'">{{{pass:'已通过',pending:'待审核',rejected:'已拒绝'}[row.status]}}</el-tag></template></el-table-column><el-table-column label="操作" width="170"><template #default="{row}"><template v-if="row.status==='pending'"><el-button text type="primary" @click="audit(row,'pass')">通过</el-button><el-button text type="danger" @click="audit(row,'rejected')">拒绝</el-button></template></template></el-table-column></el-table><el-table v-else-if="adminTab==='media'" :data="data.media"><el-table-column prop="title" label="影像名称"/><el-table-column prop="name" label="上传人"/><el-table-column prop="year" label="年级"/><el-table-column label="操作"><template #default="{row}"><el-button text @click="preview(row)">预览</el-button><el-button text type="danger" @click="removeMedia(row)">删除</el-button></template></el-table-column></el-table>
+   <template v-if="page==='admin'"><div class="admin-tabs"><el-button :type="adminTab==='users'?'primary':'default'" @click="adminTab='users'">成员审核 · {{pending}} 待处理</el-button><el-button :type="adminTab==='media'?'primary':'default'" @click="adminTab='media'">全部媒体</el-button><el-button :type="adminTab==='community'?'primary':'default'" @click="adminTab='community'">内容管理</el-button></div><el-table v-if="adminTab==='users'" :data="data.users"><el-table-column prop="name" label="姓名"/><el-table-column prop="year" label="年级"/><el-table-column prop="column" label="栏目"/><el-table-column label="状态"><template #default="{row}"><el-tag :type="row.status==='pass'?'success':row.status==='pending'?'warning':'danger'">{{{pass:'已通过',pending:'待审核',rejected:'登录受限'}[row.status]}}</el-tag></template></el-table-column><el-table-column label="操作" width="205"><template #default="{row}">
+      <template v-if="row.status==='pending'">
+        <el-button text type="primary" @click="audit(row,'pass')">通过</el-button>
+        <el-button text type="danger" @click="audit(row,'rejected')">拒绝</el-button>
+      </template>
+      <template v-else-if="row.status==='pass'">
+        <el-button text @click="updateMemberAccess(row,'revoke')">撤销会话</el-button>
+        <el-button text type="danger" @click="updateMemberAccess(row,'disable')">停用登录</el-button>
+      </template>
+      <el-button v-else text type="primary" @click="updateMemberAccess(row,'enable')">允许登录</el-button>
+    </template></el-table-column></el-table><el-table v-else-if="adminTab==='media'" :data="data.media"><el-table-column prop="title" label="影像名称"/><el-table-column prop="name" label="上传人"/><el-table-column prop="year" label="年级"/><el-table-column label="操作"><template #default="{row}"><el-button text @click="preview(row)">预览</el-button><el-button text type="danger" @click="removeMedia(row)">删除</el-button></template></el-table-column></el-table>
      <el-button v-if="adminTab==='media' && mediaHasMore" :loading="refreshing" @click="loadMore">加载更多</el-button>
      <AdminCommunity v-if="adminTab==='community'" ref="moderator" :years="years" :column-config="columnConfig" />
    </template>

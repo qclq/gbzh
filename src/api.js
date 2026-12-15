@@ -1,4 +1,5 @@
 let sessionUser = null
+const sessionCookiePaths = new Set(['/auth/me', '/auth/login', '/admin/login', '/auth/logout', '/auth/password'])
 
 export function bindSession(userId) {
   sessionUser = userId
@@ -15,7 +16,13 @@ export async function api(path, options = {}) {
     body = JSON.stringify(body)
   }
   let response
-  try { response = await fetch(`/api${path}`, { ...options, body, headers, credentials: 'same-origin' }) }
+  try {
+    const send = () => fetch(`/api${path}`, { ...options, body, headers, credentials: 'same-origin' })
+    // Serialize cookie-changing requests across tabs so an older response cannot clear a new login.
+    response = sessionCookiePaths.has(path) && navigator.locks
+      ? await navigator.locks.request('shengying-session-cookie', { signal: options.signal }, send)
+      : await send()
+  }
   catch (error) {
     if (error.name === 'AbortError') throw error
     throw new Error('无法连接服务器，请检查网络后重试')

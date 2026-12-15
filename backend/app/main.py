@@ -16,12 +16,14 @@ from urllib.parse import quote
 
 from anyio import CancelScope, CapacityLimiter, to_thread
 from fastapi import FastAPI, Depends, HTTPException, Request, Response, UploadFile, File
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from starlette.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import create_engine, select, delete, text, func
 from sqlalchemy.engine import URL
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .models import User, LoginSession, Media, Comment, CommunityEntry, ContentRevision, Upload, UploadJob, ModerationLog, now, uid
@@ -36,7 +38,8 @@ from .uploads import CHUNK_SIZE, LIMITS, clean_expired, clear_unfinished_objects
 
 MAX_SIZE = max(LIMITS.values())
 COOKIES = {'member': 'shengying_member', 'admin': 'shengying_admin'}
-SESSION_LIFETIMES = {'member': timedelta(days=7), 'admin': timedelta(hours=12)}
+MAX_MEMBER_SESSION_SECONDS = 30 * 24 * 60 * 60
+ADMIN_SESSION_SECONDS = 12 * 60 * 60
 logger = logging.getLogger(__name__)
 
 
@@ -94,6 +97,8 @@ class Settings:
     redis_password: str | None = field(default_factory=lambda: os.getenv('REDIS_PASSWORD'))
     queued_uploads: bool = field(default_factory=lambda: os.getenv('QUEUED_UPLOADS', '').lower() == 'true')
     secure_cookies: bool = field(default_factory=lambda: os.getenv('COOKIE_SECURE', 'false').lower() == 'true')
+    member_session_seconds: int = field(default_factory=lambda: int(os.getenv(
+        'MEMBER_SESSION_SECONDS', str(MAX_MEMBER_SESSION_SECONDS))))
     allowed_origins: str = field(default_factory=lambda: os.getenv('ALLOWED_ORIGINS', 'http://localhost:8080,http://127.0.0.1:8080,http://localhost:4173,http://127.0.0.1:4173'))
 
 
@@ -114,6 +119,15 @@ class Registration(Credentials):
 
 class Audit(Input):
     status: str = Field(pattern='^(pass|rejected)$')
+
+
+class ChangePassword(Input):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=6, max_length=128)
+
+
+class MemberAccess(Input):
+    action: str = Field(pattern='^(revoke|disable|enable)$')
 
 
 class UploadInput(Input):
@@ -154,6 +168,9 @@ def public_media(media, name):
 
 def create_app(settings=None, engine=None, storage=None):
     settings = settings or Settings()
+    if not 1 <= settings.member_session_seconds <= MAX_MEMBER_SESSION_SECONDS:
+        raise ValueError('MEMBER_SESSION_SECONDS must be between 1 and 2592000')
+    session_seconds = {'member': settings.member_session_seconds, 'admin': ADMIN_SESSION_SECONDS}
     engine = engine or create_engine(settings.database_url, pool_pre_ping=True, pool_size=8, max_overflow=4, pool_timeout=3, pool_recycle=900)
     storage = storage or Storage(settings.endpoint, settings.access_key, settings.secret_key, settings.bucket)
 
@@ -167,7 +184,7 @@ def create_app(settings=None, engine=None, storage=None):
             if not all(accounts.values()):
                 raise RuntimeError('管理员密码不能为空')
             for login, password in accounts.items():
-                account = db.scalar(select(User).where(User.login == login))
+                account = db.scalar(select(User).where(User.login == login).with_for_update())
                 if account and account.role != 'admin':
                     raise RuntimeError(f'管理员账号 {login} 已被成员占用')
                 if account:
@@ -179,10 +196,23 @@ def create_app(settings=None, engine=None, storage=None):
                 else:
                     db.add(User(login=login, name=login, year=datetime.now().year,
                         column='总', role='admin', status='pass', password_hash=password_hash(password)))
-            for retired in db.scalars(select(User).where(User.role == 'admin', User.login.not_in(accounts))):
+            for retired in db.scalars(select(User).where(User.role == 'admin', User.login.not_in(accounts)).with_for_update()):
                 retired.status = 'rejected'
                 db.execute(delete(LoginSession).where(LoginSession.user_id == retired.id))
             db.commit()
+
+    def purge_expired_sessions():
+        try:
+            with Session(engine) as db:
+                db.execute(delete(LoginSession).where(LoginSession.expires_at <= now()))
+                db.commit()
+        except SQLAlchemyError:
+            logger.warning('Could not purge expired sessions; will retry on the next interval')
+
+    async def session_cleanup():
+        while True:
+            await asyncio.sleep(3600)
+            await run_in_threadpool(purge_expired_sessions)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -190,6 +220,7 @@ def create_app(settings=None, engine=None, storage=None):
         settings.upload_dir.mkdir(parents=True, exist_ok=True)
         storage.initialize()
         initialize_database(engine, configure)
+        purge_expired_sessions()
         runtime.start()
         with Session(engine) as db:
             warm_community(db)
@@ -198,17 +229,28 @@ def create_app(settings=None, engine=None, storage=None):
                 clean_expired(db, settings.upload_dir, storage)
         runtime.loop = asyncio.get_running_loop()
         relay = asyncio.create_task(runtime.relay())
+        cleanup = asyncio.create_task(session_cleanup())
         try:
             yield
         finally:
-            relay.cancel()
-            with suppress(asyncio.CancelledError):
-                await relay
+            for task in (relay, cleanup):
+                task.cancel()
+            for task in (relay, cleanup):
+                with suppress(asyncio.CancelledError):
+                    await task
             runtime.close()
             runtime.loop = None
 
     app = FastAPI(title='声影 · 播音中心', version='1.0.0', lifespan=lifespan, docs_url='/api/docs', openapi_url='/api/openapi.json')
     app.state.engine, app.state.storage, app.state.runtime = engine, storage, runtime
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request, exc):
+        if request.url.path.startswith('/api/auth/') or request.url.path.rstrip('/') == '/api/admin/login':
+            # Pydantic errors can include the submitted input, including passwords.
+            return JSONResponse({'detail': [{key: error[key] for key in ('loc', 'msg', 'type')}
+                for error in exc.errors()]}, status_code=422)
+        return await request_validation_exception_handler(request, exc)
 
     @app.middleware('http')
     async def csrf_and_headers(request, call_next):
@@ -229,6 +271,9 @@ def create_app(settings=None, engine=None, storage=None):
     def database():
         with Session(engine) as db:
             yield db
+
+    def clear_cookie(response, cookie):
+        response.delete_cookie(cookie, path='/api', httponly=True, secure=settings.secure_cookies, samesite='lax')
 
     def session_user(request, db, scope):
         token = request.cookies.get(COOKIES[scope])
@@ -373,7 +418,8 @@ def create_app(settings=None, engine=None, storage=None):
 
     def authenticate(body, response, request, db, scope):
         runtime.allow(f'login-{scope}', client_ip(request), 12)
-        user = db.scalar(select(User).where(User.login == body.name))
+        # Serialize session issuance with password changes and administrative revocation.
+        user = db.scalar(select(User).where(User.login == body.name).with_for_update())
         if not user or not verify_password(body.password, user.password_hash):
             raise HTTPException(401, '账号不存在或密码错误')
         if (scope == 'admin') != (user.role == 'admin'):
@@ -381,19 +427,22 @@ def create_app(settings=None, engine=None, storage=None):
         if user.status != 'pass':
             raise HTTPException(403, '账号尚未审核，请等待管理员审核' if user.status == 'pending' else '账号审核未通过')
         # Replace this browser's previous sessions; never leave a stale privileged cookie.
-        for cookie in COOKIES.values():
+        for previous_scope, cookie in COOKIES.items():
             old = request.cookies.get(cookie)
             if old:
-                db.execute(delete(LoginSession).where(LoginSession.token_hash == token_hash(old)))
-            response.delete_cookie(cookie, path='/api', secure=settings.secure_cookies, samesite='lax')
+                db.execute(delete(LoginSession).where(LoginSession.token_hash == token_hash(old),
+                    LoginSession.scope == previous_scope))
+            if previous_scope != scope:
+                clear_cookie(response, cookie)
         token = secrets.token_urlsafe(48)
-        lifetime = SESSION_LIFETIMES[scope]
+        lifetime = session_seconds[scope]
         db.add(LoginSession(token_hash=token_hash(token), user_id=user.id, scope=scope,
-            expires_at=now() + lifetime))
+            expires_at=now() + timedelta(seconds=lifetime)))
+        profile = public_user(user)
         db.commit()
         response.set_cookie(COOKIES[scope], token, httponly=True, secure=settings.secure_cookies,
-            samesite='lax', max_age=int(lifetime.total_seconds()), path='/api')
-        return public_user(user)
+            samesite='lax', max_age=lifetime, path='/api')
+        return profile
 
     @app.post('/api/auth/login')
     def login(body: Credentials, response: Response, request: Request, db: Session = Depends(database)):
@@ -405,19 +454,52 @@ def create_app(settings=None, engine=None, storage=None):
 
     @app.post('/api/auth/logout')
     def logout(request: Request, response: Response, db: Session = Depends(database)):
-        if request.headers.get('x-session-user'):
-            current_user(request, db)
-        for cookie in COOKIES.values():
+        user = session_user(request, db, 'member') or session_user(request, db, 'admin')
+        if user:
+            require_session_match(request, user)
+        for scope, cookie in COOKIES.items():
             token = request.cookies.get(cookie)
             if token:
-                db.execute(delete(LoginSession).where(LoginSession.token_hash == token_hash(token)))
-            response.delete_cookie(cookie, path='/api', secure=settings.secure_cookies, samesite='lax')
+                db.execute(delete(LoginSession).where(LoginSession.token_hash == token_hash(token),
+                    LoginSession.scope == scope))
+            clear_cookie(response, cookie)
         db.commit()
         return {'ok': True}
 
     @app.get('/api/auth/me')
-    def me(user: User = Depends(current_user)):
-        return public_user(user)
+    def me(request: Request, response: Response, db: Session = Depends(database)):
+        member = session_user(request, db, 'member')
+        admin = session_user(request, db, 'admin')
+        user = member or admin
+        if user:
+            require_session_match(request, user)
+        else:
+            response = JSONResponse({'detail': '请先登录，或登录状态已失效'}, status_code=401)
+        for scope, account in (('member', member), ('admin', admin)):
+            if account is None and COOKIES[scope] in request.cookies:
+                clear_cookie(response, COOKIES[scope])
+        return public_user(user) if user else response
+
+    @app.post('/api/auth/password')
+    def change_password(body: ChangePassword, request: Request, response: Response,
+                        user: User = Depends(current_user), db: Session = Depends(database)):
+        if user.role != 'user':
+            raise HTTPException(403, '管理员密码由部署配置管理')
+        runtime.allow('member-password', user.id, 5)
+        account = db.scalar(select(User).where(User.id == user.id).with_for_update()
+                            .execution_options(populate_existing=True))
+        active = session_user(request, db, 'member')
+        if not active or active.id != account.id:
+            raise HTTPException(401, '请先登录，或登录状态已失效')
+        if not verify_password(body.current_password, account.password_hash):
+            raise HTTPException(400, '当前密码不正确')
+        if body.new_password == body.current_password:
+            raise HTTPException(422, '新密码应与当前密码不同')
+        account.password_hash = password_hash(body.new_password)
+        db.execute(delete(LoginSession).where(LoginSession.user_id == account.id))
+        db.commit()
+        clear_cookie(response, COOKIES['member'])
+        return {'ok': True}
 
     @app.get('/api/admin/users')
     def users(user: User = Depends(admin_user), db: Session = Depends(database)):
@@ -425,7 +507,7 @@ def create_app(settings=None, engine=None, storage=None):
 
     @app.patch('/api/admin/users/{user_id}')
     def audit(user_id: str, body: Audit, admin: User = Depends(admin_user), db: Session = Depends(database)):
-        user = db.get(User, user_id)
+        user = db.get(User, user_id, with_for_update=True)
         if not user or user.role == 'admin':
             raise HTTPException(404, '成员不存在')
         if user.status != 'pending':
@@ -436,6 +518,25 @@ def create_app(settings=None, engine=None, storage=None):
         db.add(ModerationLog(admin_id=admin.id, action='review', subject=user.id, scope=body.status))
         db.commit()
         return public_user(user)
+
+    @app.post('/api/admin/users/{user_id}/access')
+    def member_access(user_id: str, body: MemberAccess, admin: User = Depends(admin_user),
+                      db: Session = Depends(database)):
+        user = db.get(User, user_id, with_for_update=True)
+        if not user or user.role != 'user':
+            raise HTTPException(404, '成员不存在')
+        expected_status = 'rejected' if body.action == 'enable' else 'pass'
+        if user.status != expected_status:
+            raise HTTPException(409, '当前账号状态不支持此操作')
+        if body.action == 'disable':
+            user.status = 'rejected'
+        elif body.action == 'enable':
+            user.status = 'pass'
+        db.execute(delete(LoginSession).where(LoginSession.user_id == user.id))
+        db.add(ModerationLog(admin_id=admin.id, action=body.action, subject=user.id, scope='member'))
+        profile = public_user(user)
+        db.commit()
+        return profile
 
     @app.get('/api/media/counts')
     def media_counts(year: int | None = None, column: str | None = None, user: User = Depends(current_user), db: Session = Depends(database)):

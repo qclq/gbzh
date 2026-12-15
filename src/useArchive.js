@@ -3,6 +3,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, bindSession } from './api'
 
 const VIEW_KEY = 'shengying:current-view'
+const REMEMBERED_ACCOUNT_KEY = 'shengying:remembered-member'
 const STARTUP_RETRY_DELAYS = [1000, 2000, 4000, 8000, 15000]
 
 export function useArchive() {
@@ -25,6 +26,9 @@ export function useArchive() {
   const historicColumns = computed(() => columnChoices.value.filter(name => !roster(year.value).includes(name)))
   const comment = ref(''), reply = ref(null), expanded = ref({}), adminTab = ref('users'), wall = ref(null)
   const form = ref({ name: '', password: '', year: null, column: '' })
+  const rememberAccount = ref(false)
+  const passwordOpen = ref(false), passwordBusy = ref(false)
+  const passwordForm = ref({ current_password: '', new_password: '' })
   const items = computed(() => data.value.media.filter(item => item.type === filter.value && item.title.includes(query.value.trim())))
   const selectedTypeLabel = computed(() => ({ image: '照片', video: '视频', audio: '音频' })[filter.value])
   const galleryTitle = computed(() => ({ image: '光影存叙', video: '影像时光', audio: '电波流年' })[filter.value])
@@ -41,6 +45,32 @@ export function useArchive() {
   }
   const pendingEvents = new Map(), seenEvents = new Set()
 
+  function restoreRememberedAccount(fallback = '') {
+    let account = ''
+    try { account = localStorage.getItem(REMEMBERED_ACCOUNT_KEY) || '' } catch { /* Storage may be blocked. */ }
+    rememberAccount.value = Boolean(account)
+    form.value.name = account || fallback
+  }
+
+  function updateRememberedAccount(enabled) {
+    rememberAccount.value = enabled
+    if (!enabled) {
+      try { localStorage.removeItem(REMEMBERED_ACCOUNT_KEY) }
+      catch { ElMessage.warning('浏览器阻止了清除已记住的账号') }
+    }
+  }
+
+  function setAuthMode(mode, fallback = '') {
+    authMode.value = mode
+    form.value.password = ''
+    if (mode === 'login') restoreRememberedAccount(fallback)
+    else form.value.name = ''
+  }
+
+  function clearPasswordForm() {
+    passwordForm.value = { current_password: '', new_password: '' }
+  }
+
   function resetSession({ keepView = false } = {}) {
     if (!keepView) {
       try { sessionStorage.removeItem(VIEW_KEY) } catch { /* Storage can be blocked. */ }
@@ -51,7 +81,10 @@ export function useArchive() {
     clearTimeout(eventTimer); eventTimer = null
     clearTimeout(filterTimer)
     bindSession(null)
-    user.value = null; admin.value = false; page.value = 'login'; form.value.password = ''
+    user.value = null; admin.value = false; page.value = 'login'
+    setAuthMode('login')
+    passwordOpen.value = false
+    clearPasswordForm()
     data.value = { users: [], media: [], comments: [] }
     totals.value = {}; kindCounts.value = {}; uploadOpen.value = false; liveUpdate.value = null
     closePreview(); resetMusic()
@@ -240,19 +273,26 @@ export function useArchive() {
 
   async function login() {
     if (authBusy.value) return
-    if (!form.value.name.trim() || !form.value.password) return ElMessage.warning('请填写姓名和密码')
+    const name = form.value.name.trim()
+    const mode = authMode.value
+    const remember = mode === 'login' && rememberAccount.value
+    if (!name || !form.value.password) return ElMessage.warning('请填写姓名和密码')
     authBusy.value = true
     try {
-      if (authMode.value === 'register') {
+      if (mode === 'register') {
         if (!form.value.year) return ElMessage.warning('请选择您所属年纪')
         if (!form.value.column) return ElMessage.warning('请选择栏目')
         await api('/auth/register', { method: 'POST', body: form.value })
-        authMode.value = 'login'; form.value.password = ''
+        setAuthMode('login', name)
         ElMessage.success('注册成功，请等待管理员审核')
       } else {
-        const account = await api(authMode.value === 'admin' ? '/admin/login' : '/auth/login', {
-          method: 'POST', body: { name: form.value.name.trim(), password: form.value.password },
+        const account = await api(mode === 'admin' ? '/admin/login' : '/auth/login', {
+          method: 'POST', body: { name, password: form.value.password },
         })
+        if (remember) {
+          try { localStorage.setItem(REMEMBERED_ACCOUNT_KEY, name) }
+          catch { ElMessage.warning('浏览器阻止了账号记忆') }
+        }
         form.value.password = ''; enter(account)
         authChannel?.postMessage(account.id)
       }
@@ -261,6 +301,19 @@ export function useArchive() {
   async function logout() {
     if (uploadOpen.value) return ElMessage.warning('请先关闭上传窗口')
     try { await api('/auth/logout', { method: 'POST' }); resetSession(); authChannel?.postMessage(null) } catch (error) { fail(error) }
+  }
+  async function changePassword() {
+    if (passwordBusy.value) return
+    if (!passwordForm.value.current_password || passwordForm.value.new_password.trim().length < 6) {
+      return ElMessage.warning('请输入当前密码，新密码至少 6 位')
+    }
+    passwordBusy.value = true
+    try {
+      await api('/auth/password', { method: 'POST', body: passwordForm.value })
+      resetSession()
+      authChannel?.postMessage(null)
+      ElMessage.success('密码已更新，请重新登录')
+    } catch (error) { fail(error) } finally { passwordBusy.value = false }
   }
   async function loadMore() {
     if (!mediaHasMore.value || refreshing.value) return
@@ -332,6 +385,22 @@ export function useArchive() {
     try { await api(`/admin/users/${u.id}`, { method: 'PATCH', body: { status } }); await refresh(); ElMessage.success(status === 'pass' ? '已通过审核' : '已拒绝申请') }
     catch (error) { fail(error) }
   }
+
+  async function updateMemberAccess(member, action) {
+    const actions = {
+      revoke: { question: '结束该成员在所有设备上的会话？', success: '已撤销所有会话' },
+      disable: { question: '停用该成员账号并结束其所有会话？', success: '已停用登录' },
+      enable: { question: '允许该成员重新登录？', success: '已恢复登录权限' },
+    }
+    try {
+      await ElMessageBox.confirm(actions[action].question, member.name, { type: 'warning' })
+    } catch { return }
+    try {
+      await api(`/admin/users/${member.id}/access`, { method: 'POST', body: { action } })
+      await refresh()
+      ElMessage.success(actions[action].success)
+    } catch (error) { fail(error) }
+  }
   const music = ref(false), muted = ref(false), autoplayBlocked = ref(false)
   let audio = null, playbackId = 0, resumeAfterPreview = false
   function musicElement() {
@@ -398,6 +467,8 @@ export function useArchive() {
   })
   return { data, user, page, authMode, admin, year, column, years, query, filter, selected, mediaUrl,
     uploadOpen, uploadLimits, uploaded, authBusy, connectionError, bootstrap,
+    rememberAccount, updateRememberedAccount, setAuthMode, passwordOpen, passwordBusy,
+    passwordForm, changePassword, clearPasswordForm, updateMemberAccess,
     columnConfig, registrationColumns, columnChoices, historicColumns, liveUpdate, refreshing, syncView,
     counts, totals, kindCounts, mediaHasMore, loadMore,
     comment, reply, expanded, adminTab, wall, form, items, selectedTypeLabel, galleryTitle, comments, pending, login, logout,
