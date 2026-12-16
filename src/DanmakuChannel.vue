@@ -1,13 +1,16 @@
 <script setup>
 import { ref } from 'vue'
+import { ElMessageBox } from 'element-plus'
 import { api } from './api'
 import DanmakuLayer from './DanmakuLayer.vue'
 import { compareEntries, useCommunityFeed } from './useCommunityFeed'
 
-const props = defineProps({ params: Object, update: Object, media: Boolean })
+const props = defineProps({ params: Object, update: Object, media: Boolean, admin: Boolean })
 const density = ref(window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'off' : 'normal')
 const items = ref([])
 const draft = ref(''), updating = ref(false), notice = ref(''), error = ref(''), loadError = ref('')
+const managing = ref(false), managementItems = ref([]), managementError = ref('')
+const managementPage = ref(0), hasMore = ref(false), loading = ref(false), deleting = ref('')
 
 function apply(ids, result) {
   items.value = [...items.value.filter(item => !ids.includes(item.id)),
@@ -46,13 +49,64 @@ async function post() {
     updating.value = false
   }
 }
+
+async function loadManagement(page = 0) {
+  if (loading.value) return
+  loading.value = true
+  managementError.value = ''
+  const readPage = index => api(`/community/danmaku?${new URLSearchParams({ ...props.params, page: index })}`,
+    { signal: feed.signal })
+  try {
+    let result = await readPage(page)
+    if (!result.entries.length && page > 0) {
+      page = 0
+      result = await readPage(page)
+    }
+    managementItems.value = result.entries
+    managementPage.value = page
+    hasMore.value = result.has_more
+  } catch (err) {
+    if (!feed.signal.aborted) managementError.value = err.message
+  } finally {
+    loading.value = false
+  }
+}
+
+function openManagement() {
+  managing.value = true
+  managementItems.value = []
+  managementPage.value = 0
+  hasMore.value = false
+  void loadManagement()
+}
+
+async function deleteDanmaku(item) {
+  if (deleting.value) return
+  deleting.value = item.id
+  managementError.value = ''
+  try {
+    try { await ElMessageBox.confirm('删除这条弹幕？', '删除弹幕', { type: 'warning' }) }
+    catch { return }
+    if (feed.signal.aborted) return
+    try { await api(`/community/danmaku/${item.id}`, { method: 'DELETE', signal: feed.signal }) }
+    catch (err) { if (err.status !== 404) throw err }
+    managementItems.value = managementItems.value.filter(entry => entry.id !== item.id)
+    await feed.run(() => apply([item.id], { entries: [] }))
+    await loadManagement(managementPage.value)
+  } catch (err) {
+    if (!feed.signal.aborted) managementError.value = err.message
+  } finally {
+    deleting.value = ''
+  }
+}
 </script>
 
 <template>
-  <div class="danmaku-channel" :class="{ 'danmaku-media': media }">
+  <div class="danmaku-channel" :class="{ 'danmaku-media': media, 'danmaku-home': params.zone === 'home' }">
     <div class="danmaku-stage" :class="{ 'preview-media': media }">
       <slot />
-      <DanmakuLayer v-if="density !== 'off'" :items="items" :density="density" />
+      <DanmakuLayer v-if="density !== 'off'" :items="items" :density="density"
+        :rows="params.zone === 'home' ? 3 : media || params.zone === 'column' ? 2 : undefined" />
     </div>
     <form class="danmaku-compose" @submit.prevent="post">
       <el-input v-model="draft" aria-label="弹幕内容" placeholder="发一条弹幕…" :maxlength="100" />
@@ -62,8 +116,34 @@ async function post() {
         <option value="low">较少弹幕</option>
         <option value="off">关闭弹幕</option>
       </select>
+      <el-button text native-type="button" @click="openManagement">{{ admin ? '管理弹幕' : '我的弹幕' }}</el-button>
     </form>
     <p v-if="error || loadError" class="community-feedback" role="alert">{{ error || loadError }}</p>
     <p v-else-if="notice" class="community-feedback" role="status">{{ notice }}</p>
   </div>
+  <el-dialog v-model="managing" append-to-body :title="admin ? '管理弹幕' : '我的弹幕'" width="min(92vw, 520px)"
+    :show-close="!deleting" :close-on-click-modal="!deleting" :close-on-press-escape="!deleting">
+    <p v-if="managementError" class="community-feedback" role="alert">{{ managementError }}</p>
+    <p v-if="loading" role="status">正在加载弹幕…</p>
+    <p v-else-if="!managementItems.length && !managementError">当前页面暂无{{ admin ? '' : '你发送的' }}弹幕。</p>
+    <ul v-if="managementItems.length" class="danmaku-management-list">
+      <li v-for="item in managementItems" :key="item.id">
+        <div><strong v-if="admin">{{ item.author }}</strong><p>{{ item.text }}</p></div>
+        <el-button type="danger" text :loading="deleting === item.id" :disabled="loading || !!deleting"
+          @click="deleteDanmaku(item)">删除</el-button>
+      </li>
+    </ul>
+    <div v-if="managementPage || hasMore" class="danmaku-management-pages">
+      <el-button text :disabled="loading || !!deleting || !managementPage" @click="loadManagement(managementPage - 1)">上一页</el-button>
+      <el-button text :disabled="loading || !!deleting || !hasMore" @click="loadManagement(managementPage + 1)">下一页</el-button>
+    </div>
+  </el-dialog>
 </template>
+
+<style scoped>
+.danmaku-management-list { list-style: none; padding: 0; margin: 0; max-height: 52vh; overflow-y: auto; }
+.danmaku-management-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid #e1e7db; }
+.danmaku-management-list strong { color: #41614e; font-size: 12px; }
+.danmaku-management-list p { margin: 0; overflow-wrap: anywhere; }
+.danmaku-management-pages { display: flex; justify-content: flex-end; gap: 8px; padding-top: 10px; }
+</style>

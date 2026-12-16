@@ -208,6 +208,29 @@ def install_community(app, database, current_user, admin_user, runtime):
         publish({scope}, row.id, {row.kind})
         return serialize(row)
 
+    @app.get('/api/community/danmaku')
+    def manageable_danmaku(zone: Zone = 'home', year: int | None = None, column: str | None = None,
+                           media_id: Annotated[str | None, Query(max_length=36)] = None,
+                           page: Annotated[int, Query(ge=0)] = 0,
+                           user=Depends(current_user), db=Depends(database)):
+        scope = checked_scope(db, zone, year, column, media_id)
+        runtime.allow('community-read', user.id, 180)
+        query = select(CommunityEntry).where(CommunityEntry.scope == scope, CommunityEntry.kind == 'danmaku')
+        if user.role != 'admin':
+            query = query.where(CommunityEntry.user_id == user.id)
+        rows = db.scalars(ranked(query).offset(page * PAGE_SIZE).limit(PAGE_SIZE + 1)).all()
+        return {'entries': [serialize(row) for row in rows[:PAGE_SIZE]], 'has_more': len(rows) > PAGE_SIZE}
+
+    @app.delete('/api/community/danmaku/{entry_id}')
+    def delete_danmaku(entry_id: str, user=Depends(current_user), db=Depends(database)):
+        row = db.scalar(select(CommunityEntry).where(CommunityEntry.id == entry_id,
+                        CommunityEntry.kind == 'danmaku').with_for_update())
+        if not row:
+            raise HTTPException(404, '弹幕不存在')
+        if user.role != 'admin' and row.user_id != user.id:
+            raise HTTPException(403, '只能删除自己的弹幕')
+        return remove_entry(db, user, row)
+
     @app.get('/api/admin/community')
     def list_entries(kind: Kind | None = None, zone: Zone | None = None,
                      featured: bool | None = None, year: int | None = None, column: str | None = None,
@@ -260,20 +283,25 @@ def install_community(app, database, current_user, admin_user, runtime):
     def update_entry(entry_id: str, body: AdminEntry, user=Depends(admin_user), db=Depends(database)):
         return save(db, user, body, entry_id)
 
-    @app.delete('/api/admin/community/{entry_id}')
-    def delete_entry(entry_id: str, user=Depends(admin_user), db=Depends(database)):
-        row = db.scalar(select(CommunityEntry).where(CommunityEntry.id == entry_id).with_for_update())
-        if not row:
-            raise HTTPException(404, '内容不存在')
+    def remove_entry(db, user, row):
+        entry_id = row.id
         featured = row.featured
         kind = row.kind
         scopes = {row.scope, 'home'} if featured else {row.scope}
-        db.add(ModerationLog(admin_id=user.id, action='delete', subject=row.id, scope=row.scope))
+        if user.role == 'admin':
+            db.add(ModerationLog(admin_id=user.id, action='delete', subject=entry_id, scope=row.scope))
         db.delete(row)
         for scope in sorted(scopes):
             touch(db, scope)
         db.commit()
         publish(scopes, entry_id, {kind}, featured)
         return {'ok': True}
+
+    @app.delete('/api/admin/community/{entry_id}')
+    def delete_entry(entry_id: str, user=Depends(admin_user), db=Depends(database)):
+        row = db.scalar(select(CommunityEntry).where(CommunityEntry.id == entry_id).with_for_update())
+        if not row:
+            raise HTTPException(404, '内容不存在')
+        return remove_entry(db, user, row)
 
     return lambda db: read_content(db, 'home', 'home', view='wall')

@@ -21,6 +21,12 @@ export function useArchive() {
     return config ? value >= config.from_year ? config.current : config.legacy : []
   }
   const registrationColumns = computed(() => roster(form.value.year))
+  const memberArchive = computed(() => {
+    const member = user.value
+    if (!member || admin.value || !years.value.includes(member.year)) return null
+    const hasColumn = roster(member.year).includes(member.column) || columnConfig.value?.legacy.includes(member.column)
+    return { year: member.year, column: hasColumn ? member.column : null }
+  })
   const columnChoices = computed(() => [...roster(year.value), ...(
     Object.keys(totals.value).filter(name => !roster(year.value).includes(name)))])
   const historicColumns = computed(() => columnChoices.value.filter(name => !roster(year.value).includes(name)))
@@ -331,6 +337,12 @@ export function useArchive() {
   }
   function chooseYear(value) { year.value = value; page.value = 'columns' }
   function chooseColumn(value) { column.value = value; query.value = ''; filter.value = 'image'; page.value = 'wall' }
+  function openMemberArchive() {
+    const archive = memberArchive.value
+    if (!archive) return
+    chooseYear(archive.year)
+    if (archive.column) chooseColumn(archive.column)
+  }
   async function preview(media) {
     if (media.type === 'video' || media.type === 'audio') {
       resumeAfterPreview = Boolean(audio && !audio.paused) || autoplayBlocked.value
@@ -378,6 +390,8 @@ export function useArchive() {
     } catch (error) { fail(error) } finally { posting.value = false }
   }
   async function deleteComment(c) {
+    try { await ElMessageBox.confirm('删除这条评论？', '删除评论', { type: 'warning' }) }
+    catch { return }
     try { await api(`/comments/${c.id}`, { method: 'DELETE' }); await reloadComments(c.media) }
     catch (error) { fail(error) }
   }
@@ -469,9 +483,9 @@ export function useArchive() {
     uploadOpen, uploadLimits, uploaded, authBusy, connectionError, bootstrap,
     rememberAccount, updateRememberedAccount, setAuthMode, passwordOpen, passwordBusy,
     passwordForm, changePassword, clearPasswordForm, updateMemberAccess,
-    columnConfig, registrationColumns, columnChoices, historicColumns, liveUpdate, refreshing, syncView,
+    columnConfig, registrationColumns, columnChoices, historicColumns, memberArchive, liveUpdate, refreshing, syncView,
     counts, totals, kindCounts, mediaHasMore, loadMore,
     comment, reply, expanded, adminTab, wall, form, items, selectedTypeLabel, galleryTitle, comments, pending, login, logout,
-    chooseYear, chooseColumn, preview, closePreview, removeMedia,
+    chooseYear, chooseColumn, openMemberArchive, preview, closePreview, removeMedia,
     post, posting, deleteComment, audit, music, muted, autoplayBlocked, toggleMusic, mute, mediaError }
 }

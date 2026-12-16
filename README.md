@@ -19,6 +19,7 @@ Vue 3 和 Element Plus 提供成员影像馆及管理工作台。Nginx 分发静
 - 保留 `pg_data`、`minio_data` 和 `backend_uploads` 三个命名卷。生产升级前应对 PostgreSQL 和 MinIO 做同一时间点的备份。
 - 默认仅发布 Nginx 端口。正式部署时启用 HTTPS，设置 `COOKIE_SECURE=true`，并让 `ALLOWED_ORIGINS` 匹配实际访问来源。服务器前置代理和 CDN 需要绕过整个 API 路径的 HTTP 缓存。见 [前置代理配置](docs/前置代理配置.md)。
 - `/healthz` 检查入口，`/api/health` 检查 PostgreSQL 和 MinIO。Redis 状态单独显示在 `docker compose ps` 中。
+- 站内反馈发送至 `1244859104@qq.com`。在 `.env` 中设置支持隐式 TLS 的发信服务器 `FEEDBACK_SMTP_HOST`、端口 `FEEDBACK_SMTP_PORT`（默认 `465`）、发信邮箱 `FEEDBACK_SMTP_USER` 和 SMTP 授权码 `FEEDBACK_SMTP_PASSWORD`，然后运行 `docker compose up -d backend backend_b worker` 使配置生效。发信服务不可用时，表单可把已填写的反馈带入邮件应用。
 - 两个副本和 worker 运行在同一 Compose 主机时共享分片卷。跨主机部署需要在相同路径挂载支持原子重命名的共享文件系统。
 
 [架构、数据库迁移、回滚和验收报告](docs/重构交付报告.md)

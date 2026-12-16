@@ -7,11 +7,16 @@ import os
 import re
 import secrets
 import shutil
+import smtplib
+import ssl
 import time
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote
 
 from anyio import CancelScope, CapacityLimiter, to_thread
@@ -40,6 +45,7 @@ MAX_SIZE = max(LIMITS.values())
 COOKIES = {'member': 'shengying_member', 'admin': 'shengying_admin'}
 MAX_MEMBER_SESSION_SECONDS = 30 * 24 * 60 * 60
 ADMIN_SESSION_SECONDS = 12 * 60 * 60
+FEEDBACK_RECIPIENT = '1244859104@qq.com'
 logger = logging.getLogger(__name__)
 
 
@@ -95,6 +101,10 @@ class Settings:
     upload_dir: Path = field(default_factory=lambda: Path(os.getenv('UPLOAD_DIR', '/app/uploads')))
     redis_url: str = field(default_factory=lambda: os.getenv('REDIS_URL', ''))
     redis_password: str | None = field(default_factory=lambda: os.getenv('REDIS_PASSWORD'))
+    feedback_smtp_host: str = field(default_factory=lambda: os.getenv('FEEDBACK_SMTP_HOST', '').strip())
+    feedback_smtp_port: int = field(default_factory=lambda: int(os.getenv('FEEDBACK_SMTP_PORT') or '465'))
+    feedback_smtp_user: str = field(default_factory=lambda: os.getenv('FEEDBACK_SMTP_USER', '').strip())
+    feedback_smtp_password: str = field(default_factory=lambda: os.getenv('FEEDBACK_SMTP_PASSWORD', ''))
     queued_uploads: bool = field(default_factory=lambda: os.getenv('QUEUED_UPLOADS', '').lower() == 'true')
     secure_cookies: bool = field(default_factory=lambda: os.getenv('COOKIE_SECURE', 'false').lower() == 'true')
     member_session_seconds: int = field(default_factory=lambda: int(os.getenv(
@@ -149,6 +159,28 @@ class UploadInput(Input):
 class CommentInput(Input):
     text: str = Field(min_length=1, max_length=500)
     parent: str | None = None
+
+
+class FeedbackInput(Input):
+    text: str = Field(min_length=1, max_length=2000)
+    category: Literal['Bug', '修改意见', '新增功能', '其他'] | None = None
+
+
+def send_feedback_email(settings, content, category):
+    message = EmailMessage()
+    message['From'] = settings.feedback_smtp_user
+    message['To'] = FEEDBACK_RECIPIENT
+    message['Subject'] = f'声影 · 内容反馈 · {category}' if category else '声影 · 内容反馈'
+    message['Date'] = formatdate(usegmt=True)
+    message['Message-ID'] = make_msgid()
+    message.set_content(content)
+    smtp = smtplib.SMTP_SSL(settings.feedback_smtp_host, settings.feedback_smtp_port,
+                            timeout=8, context=ssl.create_default_context())
+    try:
+        smtp.login(settings.feedback_smtp_user, settings.feedback_smtp_password)
+        smtp.send_message(message)
+    finally:
+        smtp.close()
 
 
 def public_user(user):
@@ -246,8 +278,8 @@ def create_app(settings=None, engine=None, storage=None):
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request, exc):
-        if request.url.path.startswith('/api/auth/') or request.url.path.rstrip('/') == '/api/admin/login':
-            # Pydantic errors can include the submitted input, including passwords.
+        if request.url.path.startswith('/api/auth/') or request.url.path.rstrip('/') in ('/api/admin/login', '/api/feedback'):
+            # Pydantic errors can include submitted passwords or feedback text.
             return JSONResponse({'detail': [{key: error[key] for key in ('loc', 'msg', 'type')}
                 for error in exc.errors()]}, status_code=422)
         return await request_validation_exception_handler(request, exc)
@@ -293,7 +325,7 @@ def create_app(settings=None, engine=None, storage=None):
 
     def require_session_match(request, user):
         expected = request.headers.get('x-session-user')
-        if expected and expected != user.id:
+        if expected and (user is None or expected != user.id):
             raise HTTPException(401, '此页面的会话已变更，请重新进入')
 
     def client_ip(request):
@@ -358,6 +390,22 @@ def create_app(settings=None, engine=None, storage=None):
         return {'years': list(range(datetime.now().year, 1998, -1)), 'columns': LEGACY_COLUMNS,
             'column_config': column_config(), 'upload_limits': LIMITS,
             'max_upload_size': MAX_SIZE, 'chunk_size': CHUNK_SIZE}
+
+    @app.post('/api/feedback', status_code=204)
+    def submit_feedback(body: FeedbackInput, request: Request, db: Session = Depends(database)):
+        if not (settings.feedback_smtp_host and settings.feedback_smtp_user and settings.feedback_smtp_password):
+            raise HTTPException(503, '站内邮件发送尚未配置，可以打开邮件应用发送。')
+        user = session_user(request, db, 'member') or session_user(request, db, 'admin')
+        require_session_match(request, user)
+        username = user.name if user else '访客'
+        runtime.allow('feedback-ip', client_ip(request), 5, window=3600)
+        runtime.allow('feedback-site', 'all', 40, window=3600)
+        try:
+            send_feedback_email(settings, f'{username}：{body.text}', body.category)
+        except OSError as error:
+            logger.warning('Feedback mail delivery failed: %s', type(error).__name__)
+            raise HTTPException(502, '邮件发送失败，请稍后重试。') from None
+        return Response(status_code=204)
 
     @app.get('/api/events')
     async def events(request: Request):
@@ -679,10 +727,14 @@ def create_app(settings=None, engine=None, storage=None):
         comment = db.scalar(select(Comment).where(Comment.id == comment_id).with_for_update())
         if not comment:
             raise HTTPException(404, '评论不存在')
-        if comment.user != user.id:
+        if user.role != 'admin' and comment.user != user.id:
             raise HTTPException(403, '只能删除自己的评论')
+        if comment.deleted:
+            return {'ok': True}
         media_id = comment.media
         comment.text, comment.deleted = '', True
+        if user.role == 'admin':
+            db.add(ModerationLog(admin_id=user.id, action='delete-comment', subject=comment.id, scope=f'media:{media_id}'))
         db.commit()
         runtime.emit('comments', media_id)
         return {'ok': True}

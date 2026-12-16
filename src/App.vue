@@ -1,8 +1,9 @@
 <script setup>
-import {Picture, VideoCamera, Headset, Plus, ArrowRight, Search, Close, Microphone, SwitchButton, Lock, User, FolderOpened, VideoPlay, VideoPause} from '@element-plus/icons-vue'
+import {Picture, VideoCamera, Headset, Plus, ArrowRight, Search, Close, SwitchButton, Lock, User, FolderOpened, VideoPlay, VideoPause} from '@element-plus/icons-vue'
 import {useArchive} from './useArchive'
 import { computed, defineAsyncComponent, ref } from 'vue'
 import { communityScope } from './useCommunityFeed'
+import SiteHelp from './SiteHelp.vue'
 import { ElTable, ElTableColumn, ElTag } from 'element-plus'
 import 'element-plus/es/components/table/style/css'
 import 'element-plus/es/components/tag/style/css'
@@ -16,13 +17,14 @@ const { data, user, page, authMode, admin, year, column, years, query, filter, s
   uploadOpen, uploadLimits, uploaded, authBusy, connectionError, bootstrap,
   rememberAccount, updateRememberedAccount, setAuthMode, passwordOpen, passwordBusy,
   passwordForm, changePassword, clearPasswordForm, updateMemberAccess,
-  columnConfig, registrationColumns, columnChoices, historicColumns, liveUpdate, refreshing, syncView,
+  columnConfig, registrationColumns, columnChoices, historicColumns, memberArchive, liveUpdate, refreshing, syncView,
   counts, totals, kindCounts, mediaHasMore, loadMore,
   comment, reply, expanded, adminTab, wall, form, items, selectedTypeLabel, galleryTitle, comments, pending, login, logout,
-  chooseYear, chooseColumn, preview, closePreview, removeMedia,
+  chooseYear, chooseColumn, openMemberArchive, preview, closePreview, removeMedia,
   post, posting, deleteComment, audit, music, muted, autoplayBlocked, toggleMusic, mute, mediaError } = useArchive()
 
 const community = ref(null), moderator = ref(null)
+const featuredYear = computed(() => memberArchive.value?.year ?? years.value[0])
 const communityParams = computed(() => {
   if (page.value === 'years') return { zone: 'home' }
   if (page.value === 'columns') return { zone: 'selection', year: year.value }
@@ -81,6 +83,60 @@ function cancelPull() {
   margin: 0;
   accent-color: var(--el-color-primary);
 }
+.auth-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 0 0;
+}
+.auth-admin-link {
+  min-height: 36px;
+  font-size: 11px;
+}
+.member-footer {
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 20px;
+}
+.member-archive {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 14px;
+  margin-block: 18px 20px;
+  padding: 13px 16px;
+  border: 1px solid #dfe5d8;
+  border-radius: 9px;
+  background: #eef2e8;
+  color: #315743;
+  text-align: left;
+}
+.member-archive:hover {
+  border-color: #8ca484;
+  background: #e8eedf;
+}
+.member-archive-icon {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  border-radius: 7px;
+  background: #dfe8da;
+  font-size: 18px;
+}
+.member-archive-copy {
+  display: grid;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.member-archive-copy small {
+  color: #526d5a;
+  font-size: 12px;
+  line-height: 1.5;
+}
 </style>
 
 <template>
@@ -113,7 +169,17 @@ function cancelPull() {
         @change="updateRememberedAccount($event.target.checked)">
       记住该账号
     </label>
-    <el-button native-type="submit" :loading="authBusy" type="primary" size="large" class="full">{{authMode==='register'?'提交注册申请':'进入声影'}} <el-icon><ArrowRight/></el-icon></el-button></el-form><button class="text-button auth-switch" :disabled="authBusy" @click="setAuthMode(authMode==='register'?'login':'register')">{{authMode==='register'?'已有账号？返回登录':'还没加入？注册成为成员 →'}}</button><div class="demo-entry"><span>每一份记忆，都值得认真保管。</span><small>新成员注册后，需由管理员审核通过方可登录。</small></div></div><button class="text-button" :disabled="authBusy" @click="setAuthMode(authMode==='admin'?'login':'admin')">{{authMode==='admin'?'返回成员登录':'管理员入口 ↗'}}</button></div>
+    <el-button native-type="submit" :loading="authBusy" type="primary" size="large" class="full">{{authMode==='register'?'提交注册申请':'进入声影'}} <el-icon><ArrowRight/></el-icon></el-button></el-form><button class="text-button auth-switch" :disabled="authBusy" @click="setAuthMode(authMode==='register'?'login':'register')">{{authMode==='register'?'已有账号？返回登录':'还没加入？注册成为成员 →'}}</button>
+    <div class="demo-entry"><span>播音中心成员与校友的照片、节目视频和录音馆藏。</span><small>新成员注册后，需由管理员审核通过方可登录。</small></div>
+   </div>
+   <footer class="auth-footer">
+    <SiteHelp login-page />
+    <button type="button" class="text-button auth-admin-link" :disabled="authBusy"
+      @click="setAuthMode(authMode==='admin'?'login':'admin')">
+      {{ authMode==='admin' ? '返回成员登录' : '管理员入口 ↗' }}
+    </button>
+   </footer>
+  </div>
  </div>
  <div v-else class="app-shell">
   <aside class="sidebar"><div class="brand"><span class="brand-icon">声</span><div>声影<span>播音中心影像纪念馆</span></div></div><div class="nav-label">我们的记忆 / MEMORIES</div><button class="nav-item" :class="{active:page!=='admin'}" @click="page='years'"><el-icon><FolderOpened/></el-icon> 影像纪念馆 <span>↗</span></button><button v-if="admin" class="nav-item" :class="{active:page==='admin'}" @click="page='admin'"><el-icon><User/></el-icon> 管理工作台 <b>{{pending}}</b></button><div class="side-note"><p>让声音有迹可循，<br>让青春有处安放。</p><div class="line-art" aria-hidden="true"><i v-for="(height,index) in [8,16,11,22,13,27,19,12,24,15,9,18]" :key="index" :style="{height:height+'px'}"></i></div><small>始于 1999，故事仍在继续</small></div><div class="sidebar-bottom"><div class="avatar">{{user.name.slice(-2)}}</div><div><strong>{{user.name}}</strong><small>{{admin?'管理员':'播音中心 · 成员'}}</small></div><button v-if="!admin" class="icon-button" @click="passwordOpen=true" aria-label="修改密码" title="修改密码"><el-icon><Lock/></el-icon></button><button class="icon-button" @click="logout" aria-label="退出登录"><el-icon><SwitchButton/></el-icon></button></div></aside>
@@ -121,9 +187,17 @@ function cancelPull() {
   <div v-if="pull || refreshing" class="refresh-status" role="status">{{ refreshing ? "正在刷新…" : pull >= 72 ? "松开刷新" : "下拉刷新" }}</div>
   <div class="content">
    <component :is="communityParams ? DanmakuChannel : 'div'" :key="activeScope"
-     v-bind="communityParams ? { params: communityParams, update: liveUpdate } : {}">
+     v-bind="communityParams ? { params: communityParams, update: liveUpdate, admin } : {}">
    <section class="page-heading"><div><div class="eyebrow">{{page==='years'?'THE YEARS WE SHARED':page==='columns'?'FIND YOUR FREQUENCY':page==='admin'?'MEMORY KEEPERS':'THE MEMORY COLLECTION'}}</div><h1>{{page==='years'?'每一届，都有自己的回响。':page==='columns'?year+' 级，找到我们的频道。':page==='admin'?'共同记忆，用心守护。':'那年，我们在播音中心。'}}</h1><p>{{page==='years'?'从 1999 到今天，选一个年份，翻开属于你们的青春。':page==='columns'?'选择栏目，重逢熟悉的声音。':page==='admin'?'审核新成员，整理旧时光。':'那些关于热爱、陪伴与成长的瞬间，都在这里。'}}</p></div><el-button v-if="page==='wall'" type="primary" size="large" :icon="Plus" @click="uploadOpen=true">上传我们的回忆</el-button></section>
    </component>
+   <button v-if="page === 'years' && memberArchive" type="button" class="member-archive" @click="openMemberArchive">
+     <el-icon class="member-archive-icon" aria-hidden="true"><FolderOpened /></el-icon>
+     <span class="member-archive-copy">
+       <strong>回到属于你的那段时光</strong>
+       <small>{{ memberArchive.year }} 级<span v-if="memberArchive.column"> · {{ memberArchive.column === '总' ? '年级总览' : memberArchive.column }}</span></small>
+     </span>
+     <el-icon aria-hidden="true"><ArrowRight /></el-icon>
+   </button>
    <section v-if="page==='years'" class="acknowledgements">
      <h3>特别鸣谢</h3>
      <ul>
@@ -134,8 +208,20 @@ function cancelPull() {
    <div :class="{ 'community-layout': communityParams }">
    <CommunityWall v-if="communityParams" :key="activeScope" ref="community" :params="communityParams" :update="liveUpdate" />
    <div class="archive-content">
-   <template v-if="page==='years'"><div class="year-feature" @click="chooseYear(2024)"><div><span class="tag">重逢记忆 · 时光馆藏</span><h2>2024<br><span>声音相遇的那一年</span></h2><p>推开播音室的门，故事从这里开始。</p><el-button round>翻开这本纪念册 →</el-button></div><img src="/art/studio.svg" alt="温暖的播音室"></div><div class="section-title"><h3>时光索引</h3><span>1999 — {{years[0]}} · 共 {{years.length}} 届</span></div><div class="year-grid"><button v-for="y in years" :key="y" @click="chooseYear(y)"><strong>{{y}}</strong><span>级 <i>↗</i></span><small>{{totals[y] || 0}} 份记忆</small></button></div></template>
-   <template v-if="page==='columns'"><div class="section-title"><h3>选择一个栏目</h3><el-button text @click="page='years'">← 重新选择年级</el-button></div><div class="column-grid"><button v-for="(c,i) in columnChoices" :key="c" @click="chooseColumn(c)"><span class="column-number">{{String(i+1).padStart(2,'0')}} /</span><el-icon><Microphone/></el-icon><h2>{{c==='总'?'年级总览':c}}</h2><p>{{totals[c] || 0}} 份记忆 <span>{{ historicColumns.includes(c) ? "历史归档" : "进入频道" }} ↗</span></p></button></div></template>
+   <template v-if="page === 'years'">
+    <div v-if="featuredYear" class="year-feature" @click="chooseYear(featuredYear)">
+     <div>
+      <span class="tag">重逢记忆 · 时光馆藏</span>
+      <h2>{{ featuredYear }}<br><span>声音相遇的那一年</span></h2>
+      <p>推开播音室的门，故事从这里开始。</p>
+      <el-button round>翻开这本纪念册 →</el-button>
+     </div>
+     <img src="/art/studio.svg" alt="温暖的播音室">
+    </div>
+    <div class="section-title"><h3>时光索引</h3><span>1999 — {{ years[0] }}</span></div>
+    <div class="year-grid"><button v-for="y in years" :key="y" @click="chooseYear(y)"><strong>{{y}}</strong><span>级 <i>↗</i></span><small>{{totals[y] || 0}} 份记忆</small></button></div>
+   </template>
+   <template v-if="page==='columns'"><div class="section-title"><h3>选择一个栏目</h3><el-button text @click="page='years'">← 重新选择年级</el-button></div><div class="column-grid"><button v-for="(c,i) in columnChoices" :key="c" @click="chooseColumn(c)"><span class="column-number">{{String(i+1).padStart(2,'0')}} /</span><h2>{{c==='总'?'年级总览':c}}</h2><p>{{totals[c] || 0}} 份记忆 <span>{{ historicColumns.includes(c) ? "历史归档" : "进入频道" }} ↗</span></p></button></div></template>
    <template v-if="page==='wall'"><div class="collection-banner"><div><span class="tag">{{year}} 级 · {{column==='总'?'年级总览':column}}</span><h2>青春有声，记忆有影。</h2><p>把转瞬即逝的日常，变成来日方长的珍藏。</p><div class="collection-meta"><span>我们一起，记录了 {{counts}} 个瞬间</span></div></div><div class="banner-art"><span>ON AIR</span><div>1999<span>—</span>{{year}}</div><small>THE VOICES STAY. THE STORIES GO ON.</small></div></div><div class="toolbar"><nav class="filters" aria-label="媒体分类"><button v-for="f in [{id:'image',label:'照片',icon:Picture},{id:'video',label:'视频',icon:VideoCamera},{id:'audio',label:'音频',icon:Headset}]" :key="f.id" :class="{selected:filter===f.id}" :aria-current="filter===f.id?'page':undefined" @click="filter=f.id"><el-icon><component :is="f.icon"/></el-icon>{{f.label}} <span>{{kindCounts[f.id] || 0}}</span></button></nav><el-input v-model="query" placeholder="寻找某个瞬间…" :prefix-icon="Search" clearable class="search"/></div><div class="section-title"><h3>{{galleryTitle}} <span> / {{items.length}} 个瞬间</span></h3><div v-if="items.length" class="scroll-controls"><small>向右滑动，慢慢回忆</small><button aria-label="向左滚动" @click="wall?.scrollBy({left:-340,behavior:'smooth'})">←</button><button aria-label="向右滚动" @click="wall?.scrollBy({left:340,behavior:'smooth'})">→</button></div></div><div ref="wall" class="media-wall"><button v-for="(m,i) in items" :key="m.id" class="memory-card" @click="preview(m)"><div class="memory-image" :class="'tone-'+i"><img v-if="m.url" :src="m.url" :alt="m.title" loading="lazy"><div v-else class="media-placeholder"><el-icon><component :is="m.type==='video'?VideoCamera:m.type==='audio'?Headset:Picture"/></el-icon><span>{{m.type==='video'?'影像故事':m.type==='audio'?'声音记忆':'我的照片'}}</span></div><span class="media-type">{{m.type==='image'?'PHOTO':m.type==='video'?'VIDEO':'AUDIO'}}</span><span class="photo-author"><span>◉</span> {{m.name}}</span></div><div class="card-caption"><small>{{m.date.replaceAll('-',' . ')}}</small><h3>{{m.title}}</h3><div><span>{{year}} 级 · {{m.column==='总'?'年级总览':m.column}}</span><span>↗</span></div></div></button><div v-if="!items.length" class="empty-category">{{query?'没有找到相关'+selectedTypeLabel:'暂无'+selectedTypeLabel}}</div></div><el-button v-if="mediaHasMore" :loading="refreshing" @click="loadMore">加载更多</el-button><div class="wall-footer"><span>✳ 每一个平凡瞬间，都值得被珍藏。</span><span>COLLECT MOMENTS, KEEP MEMORIES.</span></div></template>
    <template v-if="page==='admin'"><div class="admin-tabs"><el-button :type="adminTab==='users'?'primary':'default'" @click="adminTab='users'">成员审核 · {{pending}} 待处理</el-button><el-button :type="adminTab==='media'?'primary':'default'" @click="adminTab='media'">全部媒体</el-button><el-button :type="adminTab==='community'?'primary':'default'" @click="adminTab='community'">内容管理</el-button></div><el-table v-if="adminTab==='users'" :data="data.users"><el-table-column prop="name" label="姓名"/><el-table-column prop="year" label="年级"/><el-table-column prop="column" label="栏目"/><el-table-column label="状态"><template #default="{row}"><el-tag :type="row.status==='pass'?'success':row.status==='pending'?'warning':'danger'">{{{pass:'已通过',pending:'待审核',rejected:'登录受限'}[row.status]}}</el-tag></template></el-table-column><el-table-column label="操作" width="205"><template #default="{row}">
       <template v-if="row.status==='pending'">
@@ -153,12 +239,18 @@ function cancelPull() {
    </template>
    </div>
    </div>
-  </div><footer><span>声影 © {{years[0]}} · 播音中心</span><span>把我们的故事，留在这里。</span></footer></main>
+  </div>
+  <footer class="member-footer">
+   <span>声影 © {{years[0]}} · 播音中心</span>
+   <SiteHelp :username="user.name" />
+   <span>把我们的故事，留在这里。</span>
+  </footer>
+  </main>
   <div v-if="!admin" class="music-widget"><button class="music-disc" @click="toggleMusic" :aria-label="music?'暂停背景音乐':'播放背景音乐'"><el-icon><component :is="music?VideoPause:VideoPlay"/></el-icon></button><div><strong>广播之花</strong><small>{{music?'正在播放 · 循环':autoplayBlocked?'点击播放':'黄柯 · 广播之花'}}</small></div><button class="text-button" @click="mute">{{muted?'取消静音':'静音'}}</button></div>
  </div>
  <UploadDialog v-if="uploadOpen && user" v-model="uploadOpen" :year="year" :column="column"
    :limits="uploadLimits" @uploaded="uploaded" />
- <el-dialog :model-value="!!selected" @close="closePreview" width="min(1050px, 95vw)" class="preview-dialog" :show-close="false"><template v-if="selected"><div class="preview-layout"><DanmakuChannel :key="selected.id" :params="mediaParams" :update="liveUpdate" media>
+ <el-dialog :model-value="!!selected" @close="closePreview" width="min(1050px, 95vw)" class="preview-dialog" :show-close="false"><template v-if="selected"><div class="preview-layout"><DanmakuChannel :key="selected.id" :params="mediaParams" :update="liveUpdate" :admin="admin" media>
   <button class="preview-close" @click="closePreview" aria-label="关闭预览"><el-icon><Close/></el-icon></button><img v-if="selected.type==='image'" :src="mediaUrl" :alt="selected.title" @error="mediaError"><video v-else-if="selected.type==='video'" :src="mediaUrl" :poster="selected.url || undefined" preload="metadata" playsinline controls @error="mediaError"/><div v-else class="audio-preview"><el-icon><Headset/></el-icon><h2>{{selected.title}}</h2><audio :src="mediaUrl" preload="metadata" controls @error="mediaError"/></div>
-</DanmakuChannel><div class="comment-panel"><span class="eyebrow">A MOMENT TO REMEMBER</span><h2>{{selected.title}}</h2><p>{{selected.name}} · {{selected.date}}</p><div class="preview-actions"><a :href="selected.download_url" :download="selected.filename">↓ 下载原文件</a><el-button v-if="admin||selected.owner===user?.id" text type="danger" @click="removeMedia(selected)">删除</el-button></div><h4>记忆留言 · {{comments.filter(c=>!c.deleted).length}}</h4><div class="comment-list"><p v-if="!comments.length" class="muted">写下第一句留言，让记忆有回响。</p><article v-for="c in comments.filter(c=>!c.parent)" :key="c.id"><strong>{{c.name}}</strong><p>{{c.text}}</p><div><button class="text-button" @click="reply=c">回复</button><button v-if="c.user===user?.id&&!c.deleted" class="text-button" @click="deleteComment(c)">删除</button><button v-if="comments.some(x=>x.parent===c.id)" class="text-button" @click="expanded[c.id]=!expanded[c.id]">{{expanded[c.id]?'收起':'展开'}}回复</button></div><div v-if="expanded[c.id]" class="replies"><article v-for="r in comments.filter(x=>x.parent===c.id)" :key="r.id"><strong>{{r.name}}</strong><p>{{r.text}}</p><button v-if="r.user===user?.id&&!r.deleted" class="text-button" @click="deleteComment(r)">删除</button></article></div></article></div><div class="comment-compose"><small v-if="reply">回复 {{reply.name || '已删除的评论'}} <button class="text-button" @click="reply=null">取消</button></small><el-input v-model="comment" type="textarea" :rows="3" maxlength="500" placeholder="那时候的你，还记得吗？"/><el-button type="primary" :loading="posting" @click="post" :disabled="!comment.trim()">留下这句话 ↗</el-button></div></div></div></template></el-dialog>
+</DanmakuChannel><div class="comment-panel"><span class="eyebrow">A MOMENT TO REMEMBER</span><h2>{{selected.title}}</h2><p>{{selected.name}} · {{selected.date}}</p><div class="preview-actions"><a :href="selected.download_url" :download="selected.filename">↓ 下载原文件</a><el-button v-if="admin||selected.owner===user?.id" text type="danger" @click="removeMedia(selected)">删除</el-button></div><h4>记忆留言 · {{comments.filter(c=>!c.deleted).length}}</h4><div class="comment-list"><p v-if="!comments.length" class="muted">写下第一句留言，让记忆有回响。</p><article v-for="c in comments.filter(c=>!c.parent)" :key="c.id"><strong>{{c.name}}</strong><p>{{c.text}}</p><div><button class="text-button" @click="reply=c">回复</button><button v-if="!c.deleted && (admin || c.user === user?.id)" class="text-button" @click="deleteComment(c)">删除</button><button v-if="comments.some(x=>x.parent===c.id)" class="text-button" @click="expanded[c.id]=!expanded[c.id]">{{expanded[c.id]?'收起':'展开'}}回复</button></div><div v-if="expanded[c.id]" class="replies"><article v-for="r in comments.filter(x=>x.parent===c.id)" :key="r.id"><strong>{{r.name}}</strong><p>{{r.text}}</p><button v-if="!r.deleted && (admin || r.user === user?.id)" class="text-button" @click="deleteComment(r)">删除</button></article></div></article></div><div class="comment-compose"><small v-if="reply">回复 {{reply.name || '已删除的评论'}} <button class="text-button" @click="reply=null">取消</button></small><el-input v-model="comment" type="textarea" :rows="3" maxlength="500" placeholder="那时候的你，还记得吗？"/><el-button type="primary" :loading="posting" @click="post" :disabled="!comment.trim()">留下这句话 ↗</el-button></div></div></div></template></el-dialog>
 </template>

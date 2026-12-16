@@ -70,6 +70,66 @@ def admin_login(client, name='gbzh', password='secret-admin'):
     return post(client, '/api/admin/login', {'name': name, 'password': password})
 
 
+def test_feedback_validates_and_sends_to_fixed_mailbox(tmp_path, monkeypatch):
+    monkeypatch.setenv('FEEDBACK_SMTP_HOST', 'smtp.example.test')
+    monkeypatch.setenv('FEEDBACK_SMTP_PORT', '465')
+    monkeypatch.setenv('FEEDBACK_SMTP_USER', 'sender@example.test')
+    monkeypatch.setenv('FEEDBACK_SMTP_PASSWORD', 'smtp-test-token')
+    messages = []
+
+    class FakeSMTP:
+        def __init__(self, host, port, *, timeout, context):
+            assert (host, port) == ('smtp.example.test', 465)
+
+        def login(self, user, password):
+            assert (user, password) == ('sender@example.test', 'smtp-test-token')
+
+        def send_message(self, message):
+            messages.append(message)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr('app.main.smtplib.SMTP_SSL', FakeSMTP)
+    client, _ = make_client(tmp_path)
+    with client:
+        assert client.post('/api/feedback', json={'text': '测试'}).status_code == 403
+        assert post(client, '/api/feedback', {'text': '   '}).status_code == 422
+        rejected = post(client, '/api/feedback', {'text': '测试', 'to': 'other@example.test'})
+        assert rejected.status_code == 422
+        assert 'other@example.test' not in rejected.text
+        assert post(client, '/api/feedback', {'text': '测试', 'category': '无效分类'}).status_code == 422
+        assert post(client, '/api/feedback', {'text': '测试', 'username': '冒用姓名'}).status_code == 422
+        assert client.post('/api/feedback', json={'text': '会话已失效'},
+                           headers={**HEADERS, 'X-Session-User': 'stale'}).status_code == 401
+        assert post(client, '/api/feedback', {'text': '访客也可以反馈'}).status_code == 204
+
+        assert register(client, '验收成员').status_code == 201
+        assert admin_login(client).status_code == 200
+        member_id = client.get('/api/admin/users').json()[0]['id']
+        assert client.patch(f'/api/admin/users/{member_id}', json={'status': 'pass'}, headers=HEADERS).status_code == 200
+        assert login(client, '验收成员').status_code == 200
+        for category in ('Bug', '修改意见', '新增功能', '其他'):
+            assert post(client, '/api/feedback', {'text': '  2025 级馆藏反馈\n第二行  ', 'category': category}).status_code == 204
+        assert post(client, '/api/feedback', {'text': '重复发送'}).status_code == 429
+
+    assert len(messages) == 5
+    assert all(message['To'] == '1244859104@qq.com' for message in messages)
+    assert messages[0]['Subject'] == '声影 · 内容反馈'
+    assert messages[0].get_content() == '访客：访客也可以反馈\n'
+    assert [message['Subject'] for message in messages[1:]] == [
+        '声影 · 内容反馈 · Bug', '声影 · 内容反馈 · 修改意见', '声影 · 内容反馈 · 新增功能', '声影 · 内容反馈 · 其他',
+    ]
+    assert all(message.get_content() == '验收成员：2025 级馆藏反馈\n第二行\n' for message in messages[1:])
+
+
+def test_feedback_reports_unavailable_mail_configuration(tmp_path, monkeypatch):
+    monkeypatch.delenv('FEEDBACK_SMTP_HOST', raising=False)
+    client, _ = make_client(tmp_path)
+    with client:
+        assert post(client, '/api/feedback', {'text': '测试'}).status_code == 503
+
+
 def test_registration_audit_permissions_and_logout(tmp_path):
     client, _ = make_client(tmp_path)
     with client:

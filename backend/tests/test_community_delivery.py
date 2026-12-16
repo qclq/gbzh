@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.runtime import Runtime
 from app.models import CommunityEntry, Media, now
-from test_api import HEADERS, admin_login, make_client, post
+from test_api import HEADERS, admin_login, login, make_client, post, register
 
 
 def test_scope_cursor_and_delta(tmp_path):
@@ -64,6 +64,55 @@ def test_scoped_media_danmaku_and_ranges(tmp_path):
         assert client.get('/api/community', params={'zone': 'media', 'media_id': '0'}).status_code == 404
         with Session(client.app.state.engine) as db:
             assert db.get(CommunityEntry, created.json()['id']) is None
+
+
+def test_member_and_admin_can_only_delete_permitted_danmaku_and_comments(tmp_path):
+    client, _ = make_client(tmp_path)
+    with client:
+        assert client.get('/api/community/danmaku').status_code == 401
+        assert register(client, '甲').status_code == 201
+        assert register(client, '乙').status_code == 201
+        admin = admin_login(client).json()
+        for member in client.get('/api/admin/users').json():
+            assert client.patch(f"/api/admin/users/{member['id']}", json={'status': 'pass'}, headers=HEADERS).status_code == 200
+        with Session(client.app.state.engine) as db:
+            db.add(Media(id='clip', title='视频', filename='clip.mp4', object_key='clip',
+                         year=2024, column='总', owner=admin['id'], type='video', mime='video/mp4', size=10))
+            db.commit()
+
+        scope = {'zone': 'media', 'media_id': 'clip'}
+        management = '/api/community/danmaku'
+        comments = '/api/media/clip/comments'
+
+        assert login(client, '甲').status_code == 200
+        first = post(client, '/api/community', {**scope, 'kind': 'danmaku', 'text': '甲的弹幕'}).json()
+        other_kind = post(client, '/api/community', {'zone': 'home', 'kind': 'message', 'text': '甲的留言'}).json()
+        parent = post(client, comments, {'text': '甲的评论'}).json()['id']
+        assert client.get(management, params=scope).json()['entries'] == [first]
+        assert client.delete(f"{management}/{other_kind['id']}", headers=HEADERS).status_code == 404
+
+        assert login(client, '乙').status_code == 200
+        second = post(client, '/api/community', {**scope, 'kind': 'danmaku', 'text': '乙的弹幕'}).json()
+        reply = post(client, comments, {'text': '乙的回复', 'parent': parent}).json()['id']
+        assert client.get(management, params=scope).json()['entries'] == [second]
+        assert client.delete(f"{management}/{first['id']}", headers=HEADERS).status_code == 403
+        assert client.delete(f'/api/comments/{parent}', headers=HEADERS).status_code == 403
+        assert client.delete(f"{management}/{second['id']}", headers=HEADERS).status_code == 200
+        assert client.get('/api/community/changes', params={**scope, 'id': second['id']}).json()['entries'] == []
+        own_comment = post(client, comments, {'text': '乙自行删除的评论'}).json()['id']
+        assert client.delete(f'/api/comments/{own_comment}', headers=HEADERS).status_code == 200
+
+        client.cookies.clear()
+        assert admin_login(client).status_code == 200
+        assert client.get(management, params=scope).json()['entries'] == [first]
+        assert client.delete(f"{management}/{first['id']}", headers=HEADERS).status_code == 200
+        assert client.get('/api/community', params={**scope, 'view': 'danmaku'}).json()['entries'] == []
+        assert client.delete(f'/api/comments/{parent}', headers=HEADERS).status_code == 200
+        thread = {entry['id']: entry for entry in client.get(comments).json()}
+        assert thread[parent]['deleted'] and thread[parent]['name'] == ''
+        assert thread[reply]['parent'] == parent and not thread[reply]['deleted']
+        assert client.delete(f'/api/comments/{reply}', headers=HEADERS).status_code == 200
+        assert all(entry['deleted'] for entry in client.get(comments).json())
 
 
 def test_wall_cache_revision_after_redis_outage(tmp_path):
