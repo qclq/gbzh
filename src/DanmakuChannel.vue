@@ -1,11 +1,38 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { api } from './api'
 import DanmakuLayer from './DanmakuLayer.vue'
 import { compareEntries, useCommunityFeed } from './useCommunityFeed'
 
-const props = defineProps({ params: Object, update: Object, media: Boolean, admin: Boolean })
+const props = defineProps({ params: Object, update: Object, media: Boolean, admin: Boolean, mediaType: String, player: Object })
+const timed = computed(() => props.mediaType === 'video' || props.mediaType === 'audio')
+const settingsKey = 'shengying:media-danmaku'
+const settingsId = useId()
+const controls = [
+  { key: 'area', label: '显示区域', min: 0, max: 100, step: 5, initial: 0 },
+  { key: 'opacity', label: '不透明度', min: 15, max: 100, step: 5, initial: 100 },
+  { key: 'fontSize', label: '字体大小', min: 75, max: 175, step: 5, initial: 100 },
+  { key: 'speed', label: '移动速度', min: 50, max: 200, step: 5, initial: 100 },
+]
+
+function loadSettings() {
+  let saved
+  if (props.media) {
+    try { saved = JSON.parse(localStorage.getItem(settingsKey)) } catch { /* Storage may be unavailable. */ }
+  }
+  return Object.fromEntries(controls.map(({ key, min, max, initial }) => {
+    const value = saved?.[key]
+    return [key, Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : initial]
+  }))
+}
+
+const preferences = ref(loadSettings()), settingsOpen = ref(false)
+if (props.media) {
+  watch(preferences, value => {
+    try { localStorage.setItem(settingsKey, JSON.stringify(value)) } catch { /* Keep the current settings in memory. */ }
+  }, { deep: true })
+}
 const density = ref(window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'off' : 'normal')
 const items = ref([])
 const draft = ref(''), updating = ref(false), notice = ref(''), error = ref(''), loadError = ref('')
@@ -13,14 +40,22 @@ const managing = ref(false), managementItems = ref([]), managementError = ref(''
 const managementPage = ref(0), hasMore = ref(false), loading = ref(false), deleting = ref('')
 
 function apply(ids, result) {
-  items.value = [...items.value.filter(item => !ids.includes(item.id)),
-    ...result.entries.filter(item => item.kind === 'danmaku')].sort(compareEntries).slice(0, 40)
+  const updated = [...items.value.filter(item => !ids.includes(item.id)),
+    ...result.entries.filter(item => item.kind === 'danmaku')]
+  items.value = props.media ? updated : updated.sort(compareEntries).slice(0, 40)
   loadError.value = ''
 }
 
 async function refresh() {
-  const result = await feed.read({ view: 'danmaku' })
-  items.value = result.entries
+  let result = await feed.read({ view: 'danmaku' })
+  if (props.media) {
+    const entries = new Map(result.entries.map(item => [item.id, item]))
+    while (result.next_cursor && !feed.signal.aborted) {
+      result = await feed.read({ view: 'danmaku', cursor: result.next_cursor })
+      for (const item of result.entries) entries.set(item.id, item)
+    }
+    items.value = [...entries.values()]
+  } else items.value = result.entries
   loadError.value = ''
 }
 
@@ -38,7 +73,9 @@ async function post() {
   error.value = notice.value = ''
   const text = draft.value
   try {
-    const item = await api('/community', { method: 'POST', body: { ...props.params, kind: 'danmaku', text } })
+    const body = { ...props.params, kind: 'danmaku', text }
+    if (timed.value) body.playback_ms = Math.floor((props.player?.currentTime || 0) * 1000)
+    const item = await api('/community', { method: 'POST', body })
     if (feed.signal.aborted) return
     if (draft.value === text) draft.value = ''
     notice.value = '弹幕已发送'
@@ -106,18 +143,29 @@ async function deleteDanmaku(item) {
     <div class="danmaku-stage" :class="{ 'preview-media': media }">
       <slot />
       <DanmakuLayer v-if="density !== 'off'" :items="items" :density="density"
-        :rows="params.zone === 'home' ? 3 : media || params.zone === 'column' ? 2 : undefined" />
+        :rows="params.zone === 'home' ? 3 : params.zone === 'column' ? 2 : undefined"
+        :settings="media ? preferences : undefined" :chronological="mediaType === 'image'" :timed="timed" :player="player" />
     </div>
     <form class="danmaku-compose" @submit.prevent="post">
-      <el-input v-model="draft" aria-label="弹幕内容" placeholder="发一条弹幕…" :maxlength="100" />
+      <el-input v-model="draft" aria-label="弹幕内容" :placeholder="timed ? '在当前播放位置发弹幕…' : '发一条弹幕…'" :maxlength="100" />
       <el-button type="primary" native-type="submit" :loading="updating" :disabled="!draft.trim()">发送弹幕</el-button>
       <select v-model="density" aria-label="弹幕显示密度">
         <option value="normal">弹幕开启</option>
         <option value="low">较少弹幕</option>
         <option value="off">关闭弹幕</option>
       </select>
+      <el-button v-if="media" text native-type="button" :aria-controls="settingsId" :aria-expanded="settingsOpen"
+        @click="settingsOpen = !settingsOpen">弹幕设置</el-button>
       <el-button text native-type="button" @click="openManagement">{{ admin ? '管理弹幕' : '我的弹幕' }}</el-button>
     </form>
+    <div v-if="media" v-show="settingsOpen" :id="settingsId" class="danmaku-settings">
+      <label v-for="control in controls" :key="control.key">
+        <span>{{ control.label }}</span>
+        <span class="setting-value">{{ control.key === 'area' && !preferences.area ? '顶部两行' : preferences[control.key] + '%' }}</span>
+        <input v-model.number="preferences[control.key]" type="range" :aria-label="control.label"
+          :min="control.min" :max="control.max" :step="control.step">
+      </label>
+    </div>
     <p v-if="error || loadError" class="community-feedback" role="alert">{{ error || loadError }}</p>
     <p v-else-if="notice" class="community-feedback" role="status">{{ notice }}</p>
   </div>
@@ -141,6 +189,10 @@ async function deleteDanmaku(item) {
 </template>
 
 <style scoped>
+.danmaku-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; margin: 0 12px 10px; padding: 12px; border: 1px solid #dfe5d8; border-radius: 8px; background: #f4f6ee; }
+.danmaku-settings label { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px; font-size: 12px; color: #41614e; }
+.danmaku-settings input { grid-column: 1 / -1; width: 100%; margin: 0; accent-color: var(--el-color-primary); }
+.setting-value { font-variant-numeric: tabular-nums; }
 .danmaku-management-list { list-style: none; padding: 0; margin: 0; max-height: 52vh; overflow-y: auto; }
 .danmaku-management-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid #e1e7db; }
 .danmaku-management-list strong { color: #41614e; font-size: 12px; }

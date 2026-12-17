@@ -61,7 +61,10 @@ async function save() {
   const { id, author, created_at, ...body } = edit.value
   if (['home', 'media'].includes(body.zone)) body.year = null
   if (body.zone !== 'column') body.column = null
-  if (body.zone !== 'media') body.media_id = null
+  if (body.zone !== 'media') {
+    body.media_id = null
+    delete body.playback_ms
+  }
   try {
     await api(`/admin/community${id ? '/' + id : ''}`, { method: id ? 'PUT' : 'POST', body })
     edit.value = null

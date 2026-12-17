@@ -105,6 +105,7 @@ class CommunityEntry(Base):
     user_id: Mapped[str] = mapped_column(ForeignKey('users.id'))
     author: Mapped[str] = mapped_column(String(80))
     text: Mapped[str] = mapped_column(Text)
+    playback_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     title: Mapped[str] = mapped_column(String(120), default='')
     image_url: Mapped[str] = mapped_column(String(500), default='')
     link_url: Mapped[str] = mapped_column(String(500), default='')

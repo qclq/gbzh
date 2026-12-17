@@ -1,4 +1,4 @@
-from sqlalchemy import insert, select, text
+from sqlalchemy import inspect, insert, select, text
 
 from .models import Base, HomeCoverSettings
 
@@ -12,6 +12,8 @@ def initialize_database(engine, configure):
         Base.metadata.create_all(connection)
         if connection.scalar(select(HomeCoverSettings.id).where(HomeCoverSettings.id == 1)) is None:
             connection.execute(insert(HomeCoverSettings).values(id=1, version=0, covers=[]))
+        if not any(column['name'] == 'playback_ms' for column in inspect(connection).get_columns('community_entries')):
+            connection.execute(text('ALTER TABLE community_entries ADD COLUMN playback_ms INTEGER'))
         if engine.dialect.name == 'postgresql':
             for table in ('uploads', 'media'):
                 dtype = connection.scalar(text("""

@@ -115,6 +115,38 @@ def test_member_and_admin_can_only_delete_permitted_danmaku_and_comments(tmp_pat
         assert all(entry['deleted'] for entry in client.get(comments).json())
 
 
+def test_media_danmaku_playback_times_and_history(tmp_path):
+    client, _ = make_client(tmp_path)
+    with client:
+        owner = admin_login(client).json()['id']
+        with Session(client.app.state.engine) as db:
+            for kind in ('image', 'video', 'audio'):
+                db.add(Media(id=kind, title=kind, filename=kind, object_key=kind,
+                             year=2024, column='总', owner=owner, type=kind, mime='application/octet-stream', size=10))
+            stamp = now()
+            db.add_all(CommunityEntry(id=f'history-{index:02}', kind='danmaku', scope='media:video',
+                                     zone='media', user_id=owner, author='测试', text='早期弹幕', created_at=stamp,
+                                     playback_ms=index * 1000) for index in range(45))
+            db.commit()
+
+        data = {'zone': 'media', 'media_id': 'video', 'kind': 'danmaku', 'text': '新弹幕', 'playback_ms': 125432}
+        video = post(client, '/api/community', data)
+        assert video.status_code == 201 and video.json()['playback_ms'] == 125432
+        audio = post(client, '/api/community', {**data, 'media_id': 'audio', 'playback_ms': 0})
+        assert audio.status_code == 201 and audio.json()['playback_ms'] == 0
+        assert post(client, '/api/community', {**data, 'media_id': 'image'}).status_code == 422
+        assert post(client, '/api/community', {**data, 'playback_ms': -1}).status_code == 422
+        assert post(client, '/api/community', {**data, 'zone': 'home', 'media_id': None}).status_code == 422
+
+        scope = {'zone': 'media', 'media_id': 'video', 'view': 'danmaku'}
+        first = client.get('/api/community', params=scope).json()
+        second = client.get('/api/community', params={**scope, 'cursor': first['next_cursor']}).json()
+        entries = first['entries'] + second['entries']
+        assert len({item['id'] for item in entries}) == 46
+        assert {item['playback_ms'] for item in entries} == {index * 1000 for index in range(45)} | {125432}
+        assert second['next_cursor'] is None
+
+
 def test_wall_cache_revision_after_redis_outage(tmp_path):
     class Cache:
         unavailable = False

@@ -27,6 +27,7 @@ class EntryInput(BaseModel):
     column: str | None = Field(None, max_length=40)
     media_id: str | None = Field(None, max_length=36)
     text: str = Field(min_length=1, max_length=800)
+    playback_ms: int | None = Field(None, ge=0, le=2147483647, strict=True)
 
 
 class AdminEntry(EntryInput):
@@ -73,16 +74,25 @@ def entry_scope(db, body):
             or body.kind == 'farewell' and body.zone != 'column'
             or body.zone == 'media' and body.kind != 'danmaku'):
         raise HTTPException(422, '该内容类型不支持此展示范围')
-    if body.zone == 'media' and db.get(Media, body.media_id, with_for_update=True) is None:
-        raise HTTPException(404, '媒体不存在')
+    if body.zone == 'media':
+        media = db.get(Media, body.media_id, with_for_update=True)
+        if media is None:
+            raise HTTPException(404, '媒体不存在')
+        if body.playback_ms is not None and media.type not in ('video', 'audio'):
+            raise HTTPException(422, '只有视频和音频弹幕可以指定播放时间')
+    elif body.playback_ms is not None:
+        raise HTTPException(422, '只有视频和音频弹幕可以指定播放时间')
     return scope
 
 
 def serialize(row):
-    return {**{key: getattr(row, key) for key in ('id', 'kind', 'zone', 'year', 'column', 'text',
+    entry = {**{key: getattr(row, key) for key in ('id', 'kind', 'zone', 'year', 'column', 'text',
             'author', 'title', 'image_url', 'link_url', 'position', 'rank', 'visible', 'featured')},
             'created_at': row.created_at.isoformat(timespec='microseconds'),
             'media_id': row.scope.removeprefix('media:') if row.zone == 'media' else None}
+    if row.zone == 'media':
+        entry['playback_ms'] = row.playback_ms
+    return entry
 
 
 def cursor_key(value):
@@ -100,8 +110,7 @@ def ranked(query):
     return query.order_by(CommunityEntry.rank, CommunityEntry.created_at.desc(), CommunityEntry.id.desc())
 
 
-def message_page(db, query, cursor):
-    query = query.where(CommunityEntry.kind == 'message')
+def entry_page(db, query, cursor):
     count = PAGE_SIZE + 1
     if cursor:
         rank, stamp, entry_id = cursor
@@ -139,18 +148,22 @@ def install_community(app, database, current_user, admin_user, runtime):
     def read_content(db, scope, zone, fresh=False, cursor=None, view: CommunityView = 'all'):
         scoped = visible.where(CommunityEntry.scope == scope)
         if cursor:
-            entries, next_cursor = message_page(db, scoped, cursor)
+            kind = 'danmaku' if zone == 'media' else 'message'
+            entries, next_cursor = entry_page(db, scoped.where(CommunityEntry.kind == kind), cursor)
             return {'entries': entries, 'featured': [], 'next_cursor': next_cursor}
 
         def load():
-            if zone == 'media' or view == 'danmaku':
+            if zone == 'media':
+                entries, next_cursor = entry_page(db, scoped.where(CommunityEntry.kind == 'danmaku'), None)
+                return {'entries': entries, 'featured': [], 'next_cursor': next_cursor}
+            if view == 'danmaku':
                 kinds, entries, next_cursor = ('danmaku',), [], None
             else:
                 extras = {'home': ('recommendation',), 'column': ('farewell',)}
                 kinds = extras.get(zone, ())
                 if view == 'all':
                     kinds = (*kinds, 'danmaku')
-                entries, next_cursor = message_page(db, scoped, None)
+                entries, next_cursor = entry_page(db, scoped.where(CommunityEntry.kind == 'message'), None)
             for kind in kinds:
                 limit = 20 if kind == 'danmaku' else PAGE_SIZE
                 entries.extend(serialize(row) for row in db.scalars(ranked(
@@ -161,7 +174,8 @@ def install_community(app, database, current_user, admin_user, runtime):
         if fresh:
             return load()
         revision = db.get(ContentRevision, scope)
-        return runtime.cache(f'community:v2:{scope}:{view}', revision.version if revision else 0, load)
+        cache_scope = 'community:v3' if zone == 'media' else 'community:v2'
+        return runtime.cache(f'{cache_scope}:{scope}:{view}', revision.version if revision else 0, load)
 
     def checked_scope(db, zone, year, column, media_id):
         scope = scope_key(zone, year, column, media_id)
@@ -176,7 +190,7 @@ def install_community(app, database, current_user, admin_user, runtime):
                   user=Depends(current_user), db=Depends(database)):
         scope = checked_scope(db, zone, year, column, media_id)
         runtime.allow('community-read', user.id, 180)
-        if cursor is not None and (zone == 'media' or view == 'danmaku'):
+        if cursor is not None and zone != 'media' and view == 'danmaku':
             raise HTTPException(422, '此范围不支持留言分页')
         return read_content(db, scope, zone, fresh, cursor_key(cursor) if cursor is not None else None, view)
 
