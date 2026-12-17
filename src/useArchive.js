@@ -235,8 +235,7 @@ export function useArchive() {
       }
     }
 
-    if (admin.value) resetMusic()
-    else void startMusic()
+    void startMusic()
     connect()
   }
 
@@ -364,7 +363,7 @@ export function useArchive() {
   }
   function closePreview() {
     selected.value = null; mediaUrl.value = ''; data.value.comments = []
-    if (resumeAfterPreview && user.value && !admin.value) void startMusic()
+    if (resumeAfterPreview && user.value) void startMusic()
     resumeAfterPreview = false
   }
   function mediaError() { ElMessage.error('媒体无法加载，可能登录已过期或浏览器不支持此格式；请重新登录或下载原文件') }
@@ -425,7 +424,12 @@ export function useArchive() {
       ElMessage.success(actions[action].success)
     } catch (error) { fail(error) }
   }
-  const music = ref(false), muted = ref(false), autoplayBlocked = ref(false)
+  const music = ref(false), muted = ref(false), autoplayBlocked = ref(false), musicError = ref(false)
+  const musicStatus = computed(() => {
+    if (musicError.value) return '播放失败，点击重试'
+    if (!music.value) return '点击播放'
+    return muted.value ? '已静音' : '正在播放 · 循环'
+  })
   let audio = null, playbackId = 0, resumeAfterPreview = false
   function musicElement() {
     if (!audio) {
@@ -433,6 +437,11 @@ export function useArchive() {
       audio.loop = true
       audio.preload = 'auto'
       audio.volume = 0.35
+      audio.addEventListener('error', () => {
+        if (!user.value) return
+        music.value = false
+        musicError.value = true
+      })
     }
     audio.muted = muted.value
     return audio
@@ -440,30 +449,38 @@ export function useArchive() {
   function clearGestureRetry() {
     if (!autoplayBlocked.value) return
     autoplayBlocked.value = false
-    document.removeEventListener('click', retryMusic)
-    document.removeEventListener('keydown', retryMusic)
+    document.removeEventListener('click', retryMusic, true)
+    document.removeEventListener('keydown', retryMusic, true)
   }
   function retryMusic(event) {
-    if (event.target.closest?.('.music-disc')) return
+    if (event.target.closest?.('.music-widget')) return
     clearGestureRetry()
     void startMusic()
   }
   async function startMusic() {
-    if (!user.value || admin.value) return
+    if (!user.value) return
     const id = ++playbackId
+    const player = musicElement()
+    musicError.value = false
+    if (player.error) player.load()
     try {
-      await musicElement().play()
+      await player.play()
       if (id !== playbackId) return
-      if (!user.value || admin.value) { audio.pause(); return }
       music.value = true
       clearGestureRetry()
     } catch (error) {
       if (id !== playbackId) return
       music.value = false
-      if (error.name === 'NotAllowedError' && !autoplayBlocked.value) {
-        autoplayBlocked.value = true
-        document.addEventListener('click', retryMusic)
-        document.addEventListener('keydown', retryMusic)
+      if (error.name === 'NotAllowedError') {
+        if (!autoplayBlocked.value) {
+          autoplayBlocked.value = true
+          // Page controls can stop events before they bubble to the document.
+          document.addEventListener('click', retryMusic, true)
+          document.addEventListener('keydown', retryMusic, true)
+        }
+      } else if (error.name !== 'AbortError') {
+        musicError.value = true
+        clearGestureRetry()
       }
     }
   }
@@ -477,6 +494,7 @@ export function useArchive() {
     pauseMusic()
     if (audio) audio.currentTime = 0
     muted.value = false
+    musicError.value = false
   }
   function toggleMusic() {
     if (audio && !audio.paused) pauseMusic()
@@ -497,5 +515,5 @@ export function useArchive() {
     counts, totals, kindCounts, mediaHasMore, loadMore, homeCovers,
     comment, reply, expanded, adminTab, wall, form, items, selectedTypeLabel, galleryTitle, comments, pending, login, logout,
     chooseYear, chooseColumn, openMemberArchive, preview, closePreview, removeMedia,
-    post, posting, deleteComment, audit, music, muted, autoplayBlocked, toggleMusic, mute, mediaError }
+    post, posting, deleteComment, audit, music, muted, musicStatus, toggleMusic, mute, mediaError }
 }

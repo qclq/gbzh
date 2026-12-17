@@ -23,7 +23,7 @@ const { data, user, page, authMode, admin, year, column, years, query, filter, s
   counts, totals, kindCounts, mediaHasMore, loadMore, homeCovers,
   comment, reply, expanded, adminTab, wall, form, items, selectedTypeLabel, galleryTitle, comments, pending, login, logout,
   chooseYear, chooseColumn, openMemberArchive, preview, closePreview, removeMedia,
-  post, posting, deleteComment, audit, music, muted, autoplayBlocked, toggleMusic, mute, mediaError } = useArchive()
+  post, posting, deleteComment, audit, music, muted, musicStatus, toggleMusic, mute, mediaError } = useArchive()
 
 const community = ref(null), moderator = ref(null)
 const featuredYear = computed(() => memberArchive.value?.year ?? years.value[0])
@@ -256,7 +256,13 @@ function cancelPull() {
    <span>把我们的故事，留在这里。</span>
   </footer>
   </main>
-  <div v-if="!admin" class="music-widget"><button class="music-disc" @click="toggleMusic" :aria-label="music?'暂停背景音乐':'播放背景音乐'"><el-icon><component :is="music?VideoPause:VideoPlay"/></el-icon></button><div><strong>广播之花</strong><small>{{music?'正在播放 · 循环':autoplayBlocked?'点击播放':'黄柯 · 广播之花'}}</small></div><button class="text-button" @click="mute">{{muted?'取消静音':'静音'}}</button></div>
+  <div class="music-widget">
+   <button type="button" class="music-disc" @click="toggleMusic" :aria-label="music ? '暂停背景音乐' : '播放背景音乐'">
+    <el-icon><component :is="music ? VideoPause : VideoPlay" /></el-icon>
+   </button>
+   <div><strong>广播之花</strong><small aria-live="polite">{{ musicStatus }}</small></div>
+   <button type="button" class="text-button" @click="mute">{{ muted ? '取消静音' : '静音' }}</button>
+  </div>
  </div>
  <UploadDialog v-if="uploadOpen && user" v-model="uploadOpen" :year="year" :column="column"
    :limits="uploadLimits" @uploaded="uploaded" />
