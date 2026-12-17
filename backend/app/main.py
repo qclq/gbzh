@@ -37,6 +37,7 @@ from .storage import Storage, inspect_media
 
 from .archive import LEGACY_COLUMNS, check_archive, column_config, columns_for
 from .community import install_community
+from .home_covers import install_home_covers
 from .runtime import Runtime
 from .schema import initialize_database
 from .uploads import CHUNK_SIZE, LIMITS, clean_expired, clear_unfinished_objects, store_completed, validate_upload
@@ -616,8 +617,9 @@ def create_app(settings=None, engine=None, storage=None):
         return [public_media(m, name) for m, name in db.execute(query)]
 
     @app.get('/api/admin/media')
-    def admin_media(limit: int | None = None, offset: int = 0, admin: User = Depends(admin_user), db: Session = Depends(database)):
-        return media_list(limit=limit, offset=offset, user=admin, db=db)
+    def admin_media(limit: int | None = None, offset: int = 0, kind: str | None = None,
+                    search: str = '', admin: User = Depends(admin_user), db: Session = Depends(database)):
+        return media_list(limit=limit, offset=offset, kind=kind, search=search, user=admin, db=db)
 
     async def stream_file(media, key, request, download=False, thumbnail=False):
         byte_range = request.headers.get('range') if request.method == 'GET' and 'if-range' not in request.headers else None
@@ -645,6 +647,8 @@ def create_app(settings=None, engine=None, storage=None):
             headers['Content-Range'] = obj['ContentRange']
         return MediaStream(obj['Body'], limiter, status_code=206 if obj.get('ContentRange') else 200,
             media_type='image/jpeg' if thumbnail else media.mime, headers=headers)
+
+    install_home_covers(app, database, current_user, admin_user, storage, runtime, stream_file)
 
     def media_metadata(media_id, db, thumbnail=False):
         media = get_media(db, media_id)

@@ -1,4 +1,5 @@
 import hashlib
+import json
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -197,6 +198,64 @@ def test_upload_resume_media_comments_and_ownership(tmp_path):
 
         assert admin_login(client).status_code == 200
         assert client.delete(f"/api/admin/media/{media['id']}", headers=HEADERS).status_code == 200
+        assert not storage.objects
+
+
+def test_home_covers_upload_select_reorder_and_survive_app_restart(tmp_path):
+    client, storage = make_client(tmp_path)
+    raw = BytesIO()
+    Image.new('RGB', (20, 20), 'green').save(raw, format='PNG')
+    payload = raw.getvalue()
+
+    def save(version, covers, files=None):
+        return client.put('/api/admin/home-covers', headers=HEADERS,
+                          data={'manifest': json.dumps({'version': version, 'covers': covers})}, files=files)
+
+    with client:
+        assert client.get('/api/home-covers').status_code == 401
+        assert register(client, '封面照片作者').status_code == 201
+        assert admin_login(client).status_code == 200
+        author = client.get('/api/admin/users').json()[0]
+        assert client.patch(f"/api/admin/users/{author['id']}", json={'status': 'pass'}, headers=HEADERS).status_code == 200
+        assert login(client, '封面照片作者').status_code == 200
+        assert save(0, []).status_code == 403
+
+        intent = {'filename': 'member.png', 'title': '成员照片', 'year': 2024, 'column': '总',
+                  'size': len(payload), 'sha256': hashlib.sha256(payload).hexdigest()}
+        upload = post(client, '/api/uploads', intent).json()['id']
+        assert client.put(f'/api/uploads/{upload}/parts/0', files={'file': ('chunk', payload)}, headers=HEADERS).status_code == 200
+        media = client.post(f'/api/uploads/{upload}/complete', headers=HEADERS).json()
+
+        assert admin_login(client).status_code == 200
+        assert client.get('/api/admin/media?kind=image&search=成员照片').json()[0]['id'] == media['id']
+        local = ('files', ('管理员封面.png', payload, 'image/png'))
+        invalid = ('files', ('损坏.png', b'bad image', 'image/png'))
+        sources = [{'type': 'upload', 'index': 0}, {'type': 'media', 'id': media['id']}]
+        empty = {'version': 0, 'covers': []}
+        assert save(0, [sources[0], {'type': 'upload', 'index': 1}], [local, invalid]).status_code == 415
+        assert client.get('/api/home-covers').json() == empty
+        assert not any(key.startswith('home-covers/') for key in storage.objects)
+
+        result = save(0, sources, [local])
+        assert result.status_code == 200, result.text
+        first, second = result.json()['covers']
+        assert [first['title'], second['title']] == ['管理员封面', '成员照片']
+        assert save(0, []).status_code == 409
+        assert client.delete(f"/api/admin/media/{media['id']}", headers=HEADERS).status_code == 200
+        assert login(client, '封面照片作者').status_code == 200
+        for cover in (first, second):
+            response = client.get(cover['url'])
+            assert response.status_code == 200 and response.headers['content-type'] == 'image/jpeg'
+            assert Image.open(BytesIO(response.content)).size == (20, 20)
+        assert admin_login(client).status_code == 200
+        ordered = [{'type': 'cover', 'id': cover['id']} for cover in (second, first)]
+        assert save(1, ordered).json() == {'version': 2, 'covers': [second, first]}
+
+    with client:
+        assert client.get('/api/home-covers').json() == {'version': 2, 'covers': [second, first]}
+        assert client.get(second['url']).status_code == 200
+        assert save(2, []).json() == {'version': 3, 'covers': []}
+        assert client.get(second['url']).status_code == 404
         assert not storage.objects
 
 

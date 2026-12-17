@@ -1,7 +1,7 @@
 """Relational metadata. Media bytes live in the private S3 bucket."""
 from datetime import datetime, timezone
 from uuid import uuid4
-from sqlalchemy import String, Integer, BigInteger, Index, DateTime, ForeignKey, Boolean, Text, CheckConstraint
+from sqlalchemy import String, Integer, BigInteger, Index, DateTime, ForeignKey, Boolean, Text, CheckConstraint, JSON
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -56,6 +56,13 @@ class Media(Base):
     column: Mapped[str] = mapped_column(String(40), index=True)
     owner: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class HomeCoverSettings(Base):
+    __tablename__ = 'home_cover_settings'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    version: Mapped[int] = mapped_column(BigInteger, default=0)
+    covers: Mapped[list[dict]] = mapped_column(JSON, default=list)
 
 
 class Comment(Base):

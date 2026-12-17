@@ -1,6 +1,6 @@
-from sqlalchemy import text
+from sqlalchemy import insert, select, text
 
-from .models import Base
+from .models import Base, HomeCoverSettings
 
 
 def initialize_database(engine, configure):
@@ -10,6 +10,8 @@ def initialize_database(engine, configure):
             connection.execute(text("SELECT pg_advisory_xact_lock(70432601)"))
             connection.execute(text("SET LOCAL lock_timeout = '15s'"))
         Base.metadata.create_all(connection)
+        if connection.scalar(select(HomeCoverSettings.id).where(HomeCoverSettings.id == 1)) is None:
+            connection.execute(insert(HomeCoverSettings).values(id=1, version=0, covers=[]))
         if engine.dialect.name == 'postgresql':
             for table in ('uploads', 'media'):
                 dtype = connection.scalar(text("""

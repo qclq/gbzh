@@ -14,6 +14,7 @@ export function useArchive() {
   const uploadOpen = ref(false), authBusy = ref(false), connectionError = ref('')
   const columnConfig = ref(null), uploadLimits = ref({}), liveUpdate = ref(null)
   const totals = ref({}), kindCounts = ref({}), refreshing = ref(false)
+  const homeCovers = ref({ version: -1, covers: [] })
   const mediaOffset = ref(0), mediaHasMore = ref(false)
   const mediaPageSize = 60
   const roster = value => {
@@ -93,11 +94,17 @@ export function useArchive() {
     clearPasswordForm()
     data.value = { users: [], media: [], comments: [] }
     totals.value = {}; kindCounts.value = {}; uploadOpen.value = false; liveUpdate.value = null
+    homeCovers.value = { version: -1, covers: [] }
     closePreview(); resetMusic()
   }
   function fail(error) {
     if (error.status === 401 && user.value) resetSession()
     ElMessage.error(error.message || '操作失败，请稍后重试')
+  }
+  async function reloadHomeCovers() {
+    const session = sessionVersion
+    const result = await api('/home-covers')
+    if (session === sessionVersion && result.version > homeCovers.value.version) homeCovers.value = result
   }
   async function refresh({ append = false, clear = false } = {}) {
     if (!user.value) return
@@ -113,7 +120,7 @@ export function useArchive() {
     }
     try {
       let media = null, users = null, sizes = null, types = null
-      if (scope.view === 'years') sizes = await api('/media/counts')
+      if (scope.view === 'years') [sizes] = await Promise.all([api('/media/counts'), reloadHomeCovers()])
       if (scope.view === 'columns') sizes = await api(`/media/counts?${yearQuery}`)
       if (scope.view === 'wall') {
         const params = new URLSearchParams({ ...Object.fromEntries(archiveQuery), ...Object.fromEntries(pageQuery),
@@ -178,8 +185,11 @@ export function useArchive() {
         const changes = events.filter(event => event.type === 'community')
         if (resync || changes.length) liveUpdate.value = { resync, changes }
         try {
-          if (resync) await syncView()
+          if (resync && !refreshing.value) await syncView()
           else {
+            if (page.value === 'years' && (resync || events.some(event => event.type === 'home-covers'))) {
+              await reloadHomeCovers()
+            }
             if (events.some(event => event.type === 'media') && !refreshing.value) await refresh()
             const active = selected.value?.id
             if (active && events.some(event => event.type === 'comments' && event.subject === active)) await reloadComments(active)
@@ -211,7 +221,7 @@ export function useArchive() {
     page.value = admin.value ? 'admin' : 'years'
 
     if (view?.page === 'admin' && admin.value) {
-      if (['users', 'media', 'community'].includes(view.adminTab)) adminTab.value = view.adminTab
+      if (['users', 'media', 'community', 'covers'].includes(view.adminTab)) adminTab.value = view.adminTab
     } else if (view?.page === 'years') {
       page.value = 'years'
     } else if (['columns', 'wall'].includes(view?.page) && years.value.includes(view.year)) {
@@ -484,7 +494,7 @@ export function useArchive() {
     rememberAccount, updateRememberedAccount, setAuthMode, passwordOpen, passwordBusy,
     passwordForm, changePassword, clearPasswordForm, updateMemberAccess,
     columnConfig, registrationColumns, columnChoices, historicColumns, memberArchive, liveUpdate, refreshing, syncView,
-    counts, totals, kindCounts, mediaHasMore, loadMore,
+    counts, totals, kindCounts, mediaHasMore, loadMore, homeCovers,
     comment, reply, expanded, adminTab, wall, form, items, selectedTypeLabel, galleryTitle, comments, pending, login, logout,
     chooseYear, chooseColumn, openMemberArchive, preview, closePreview, removeMedia,
     post, posting, deleteComment, audit, music, muted, autoplayBlocked, toggleMusic, mute, mediaError }

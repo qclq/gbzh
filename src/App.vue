@@ -3,6 +3,7 @@ import {Picture, VideoCamera, Headset, Plus, ArrowRight, Search, Close, SwitchBu
 import {useArchive} from './useArchive'
 import { computed, defineAsyncComponent, ref } from 'vue'
 import { communityScope } from './useCommunityFeed'
+import HomeCoverCarousel from './HomeCoverCarousel.vue'
 import SiteHelp from './SiteHelp.vue'
 import { ElTable, ElTableColumn, ElTag } from 'element-plus'
 import 'element-plus/es/components/table/style/css'
@@ -11,6 +12,7 @@ import 'element-plus/es/components/tag/style/css'
 const CommunityWall = defineAsyncComponent(() => import('./CommunityWall.vue'))
 const DanmakuChannel = defineAsyncComponent(() => import('./DanmakuChannel.vue'))
 const AdminCommunity = defineAsyncComponent(() => import('./AdminCommunity.vue'))
+const AdminHomeCovers = defineAsyncComponent(() => import('./AdminHomeCovers.vue'))
 const UploadDialog = defineAsyncComponent(() => import('./UploadDialog.vue'))
 
 const { data, user, page, authMode, admin, year, column, years, query, filter, selected, mediaUrl,
@@ -18,7 +20,7 @@ const { data, user, page, authMode, admin, year, column, years, query, filter, s
   rememberAccount, updateRememberedAccount, setAuthMode, passwordOpen, passwordBusy,
   passwordForm, changePassword, clearPasswordForm, updateMemberAccess,
   columnConfig, registrationColumns, columnChoices, historicColumns, memberArchive, liveUpdate, refreshing, syncView,
-  counts, totals, kindCounts, mediaHasMore, loadMore,
+  counts, totals, kindCounts, mediaHasMore, loadMore, homeCovers,
   comment, reply, expanded, adminTab, wall, form, items, selectedTypeLabel, galleryTitle, comments, pending, login, logout,
   chooseYear, chooseColumn, openMemberArchive, preview, closePreview, removeMedia,
   post, posting, deleteComment, audit, music, muted, autoplayBlocked, toggleMusic, mute, mediaError } = useArchive()
@@ -216,14 +218,21 @@ function cancelPull() {
       <p>推开播音室的门，故事从这里开始。</p>
       <el-button round>翻开这本纪念册 →</el-button>
      </div>
-     <img src="/art/studio.svg" alt="温暖的播音室">
+     <HomeCoverCarousel :selection="homeCovers" />
     </div>
     <div class="section-title"><h3>时光索引</h3><span>1999 — {{ years[0] }}</span></div>
     <div class="year-grid"><button v-for="y in years" :key="y" @click="chooseYear(y)"><strong>{{y}}</strong><span>级 <i>↗</i></span><small>{{totals[y] || 0}} 份记忆</small></button></div>
    </template>
    <template v-if="page==='columns'"><div class="section-title"><h3>选择一个栏目</h3><el-button text @click="page='years'">← 重新选择年级</el-button></div><div class="column-grid"><button v-for="(c,i) in columnChoices" :key="c" @click="chooseColumn(c)"><span class="column-number">{{String(i+1).padStart(2,'0')}} /</span><h2>{{c==='总'?'年级总览':c}}</h2><p>{{totals[c] || 0}} 份记忆 <span>{{ historicColumns.includes(c) ? "历史归档" : "进入频道" }} ↗</span></p></button></div></template>
    <template v-if="page==='wall'"><div class="collection-banner"><div><span class="tag">{{year}} 级 · {{column==='总'?'年级总览':column}}</span><h2>青春有声，记忆有影。</h2><p>把转瞬即逝的日常，变成来日方长的珍藏。</p><div class="collection-meta"><span>我们一起，记录了 {{counts}} 个瞬间</span></div></div><div class="banner-art"><span>ON AIR</span><div>1999<span>—</span>{{year}}</div><small>THE VOICES STAY. THE STORIES GO ON.</small></div></div><div class="toolbar"><nav class="filters" aria-label="媒体分类"><button v-for="f in [{id:'image',label:'照片',icon:Picture},{id:'video',label:'视频',icon:VideoCamera},{id:'audio',label:'音频',icon:Headset}]" :key="f.id" :class="{selected:filter===f.id}" :aria-current="filter===f.id?'page':undefined" @click="filter=f.id"><el-icon><component :is="f.icon"/></el-icon>{{f.label}} <span>{{kindCounts[f.id] || 0}}</span></button></nav><el-input v-model="query" placeholder="寻找某个瞬间…" :prefix-icon="Search" clearable class="search"/></div><div class="section-title"><h3>{{galleryTitle}} <span> / {{items.length}} 个瞬间</span></h3><div v-if="items.length" class="scroll-controls"><small>向右滑动，慢慢回忆</small><button aria-label="向左滚动" @click="wall?.scrollBy({left:-340,behavior:'smooth'})">←</button><button aria-label="向右滚动" @click="wall?.scrollBy({left:340,behavior:'smooth'})">→</button></div></div><div ref="wall" class="media-wall"><button v-for="(m,i) in items" :key="m.id" class="memory-card" @click="preview(m)"><div class="memory-image" :class="'tone-'+i"><img v-if="m.url" :src="m.url" :alt="m.title" loading="lazy"><div v-else class="media-placeholder"><el-icon><component :is="m.type==='video'?VideoCamera:m.type==='audio'?Headset:Picture"/></el-icon><span>{{m.type==='video'?'影像故事':m.type==='audio'?'声音记忆':'我的照片'}}</span></div><span class="media-type">{{m.type==='image'?'PHOTO':m.type==='video'?'VIDEO':'AUDIO'}}</span><span class="photo-author"><span>◉</span> {{m.name}}</span></div><div class="card-caption"><small>{{m.date.replaceAll('-',' . ')}}</small><h3>{{m.title}}</h3><div><span>{{year}} 级 · {{m.column==='总'?'年级总览':m.column}}</span><span>↗</span></div></div></button><div v-if="!items.length" class="empty-category">{{query?'没有找到相关'+selectedTypeLabel:'暂无'+selectedTypeLabel}}</div></div><el-button v-if="mediaHasMore" :loading="refreshing" @click="loadMore">加载更多</el-button><div class="wall-footer"><span>✳ 每一个平凡瞬间，都值得被珍藏。</span><span>COLLECT MOMENTS, KEEP MEMORIES.</span></div></template>
-   <template v-if="page==='admin'"><div class="admin-tabs"><el-button :type="adminTab==='users'?'primary':'default'" @click="adminTab='users'">成员审核 · {{pending}} 待处理</el-button><el-button :type="adminTab==='media'?'primary':'default'" @click="adminTab='media'">全部媒体</el-button><el-button :type="adminTab==='community'?'primary':'default'" @click="adminTab='community'">内容管理</el-button></div><el-table v-if="adminTab==='users'" :data="data.users"><el-table-column prop="name" label="姓名"/><el-table-column prop="year" label="年级"/><el-table-column prop="column" label="栏目"/><el-table-column label="状态"><template #default="{row}"><el-tag :type="row.status==='pass'?'success':row.status==='pending'?'warning':'danger'">{{{pass:'已通过',pending:'待审核',rejected:'登录受限'}[row.status]}}</el-tag></template></el-table-column><el-table-column label="操作" width="205"><template #default="{row}">
+   <template v-if="page==='admin'">
+     <div class="admin-tabs">
+       <el-button :type="adminTab==='users'?'primary':'default'" @click="adminTab='users'">成员审核 · {{pending}} 待处理</el-button>
+       <el-button :type="adminTab==='media'?'primary':'default'" @click="adminTab='media'">全部媒体</el-button>
+       <el-button :type="adminTab==='community'?'primary':'default'" @click="adminTab='community'">内容管理</el-button>
+       <el-button :type="adminTab==='covers'?'primary':'default'" @click="adminTab='covers'">首页封面</el-button>
+     </div>
+     <el-table v-if="adminTab==='users'" :data="data.users"><el-table-column prop="name" label="姓名"/><el-table-column prop="year" label="年级"/><el-table-column prop="column" label="栏目"/><el-table-column label="状态"><template #default="{row}"><el-tag :type="row.status==='pass'?'success':row.status==='pending'?'warning':'danger'">{{{pass:'已通过',pending:'待审核',rejected:'登录受限'}[row.status]}}</el-tag></template></el-table-column><el-table-column label="操作" width="205"><template #default="{row}">
       <template v-if="row.status==='pending'">
         <el-button text type="primary" @click="audit(row,'pass')">通过</el-button>
         <el-button text type="danger" @click="audit(row,'rejected')">拒绝</el-button>
@@ -236,6 +245,7 @@ function cancelPull() {
     </template></el-table-column></el-table><el-table v-else-if="adminTab==='media'" :data="data.media"><el-table-column prop="title" label="影像名称"/><el-table-column prop="name" label="上传人"/><el-table-column prop="year" label="年级"/><el-table-column label="操作"><template #default="{row}"><el-button text @click="preview(row)">预览</el-button><el-button text type="danger" @click="removeMedia(row)">删除</el-button></template></el-table-column></el-table>
      <el-button v-if="adminTab==='media' && mediaHasMore" :loading="refreshing" @click="loadMore">加载更多</el-button>
      <AdminCommunity v-if="adminTab==='community'" ref="moderator" :years="years" :column-config="columnConfig" />
+     <AdminHomeCovers v-if="adminTab==='covers'" />
    </template>
    </div>
    </div>
