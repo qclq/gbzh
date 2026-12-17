@@ -8,22 +8,29 @@ const GAP_VARIATION = [0, 18, 6, 27, 11, 21]
 const VERTICAL_OFFSETS = [0, 3, 1, 4, 2]
 const stage = ref(null)
 const active = ref([])
-const seen = new Set()
 const nodes = new Map()
 const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
-let queue = [], lanes = 0, sequence = 0, observer, stepTimer
+let available = new Map(), queue = [], lanes = 0, sequence = 0, observer, stepTimer
+
+function recycle(predicate) {
+  active.value = active.value.filter(item => {
+    if (!predicate(item)) return true
+    const next = available.get(item.id)
+    if (next) queue.push(next)
+    return false
+  })
+}
 
 function launch(entries) {
   if (!stage.value) return
   const { width } = stage.value.getBoundingClientRect()
   if (!width) {
-    const ids = new Set(entries.map(entry => entry.id))
-    queue.unshift(...active.value.filter(item => ids.has(item.id)))
-    active.value = active.value.filter(item => !ids.has(item.id))
+    const flights = new Set(entries.map(entry => entry.flight))
+    recycle(item => flights.has(item.flight))
     return
   }
   for (const entry of entries) {
-    const node = nodes.get(entry.id)
+    const node = nodes.get(entry.flight)
     if (!node) continue
     const itemWidth = node.getBoundingClientRect().width
     node.style.width = `${itemWidth}px`
@@ -46,7 +53,7 @@ function fill() {
   for (let lane = 0; lane < lanes && queue.length; lane++) {
     const tail = tails.get(lane)
     if (tail) {
-      const node = nodes.get(tail.id)
+      const node = nodes.get(tail.flight)
       if (motion.matches || !node?.classList.contains('danmaku-playing')) continue
       const gap = minimumGap + GAP_VARIATION[(sequence + lane * 2) % GAP_VARIATION.length]
       const remaining = node.getBoundingClientRect().right - (bounds.right - gap)
@@ -56,7 +63,7 @@ function fill() {
       }
     }
     const offset = VERTICAL_OFFSETS[(sequence + lane) % VERTICAL_OFFSETS.length]
-    entries.push({ ...queue.shift(), lane, delay: tail ? 0 : LANE_DELAYS[lane], offset })
+    entries.push({ ...queue.shift(), flight: sequence, lane, delay: tail ? 0 : LANE_DELAYS[lane], offset })
     sequence++
   }
   if (entries.length) {
@@ -68,8 +75,8 @@ function fill() {
   }
 }
 
-function finish(id) {
-  active.value = active.value.filter(item => item.id !== id)
+function finish(flight) {
+  recycle(item => item.flight === flight)
   fill()
 }
 
@@ -79,28 +86,23 @@ function resize() {
   const row = parseFloat(getComputedStyle(stage.value).getPropertyValue('--danmaku-row'))
   const capacity = props.rows ?? Math.min(width < 540 ? 3 : 5, Math.floor(height / row))
   lanes = props.density === 'low' && capacity > 1 ? Math.min(2, capacity - 1) : capacity
-  active.value = active.value.filter(item => item.lane < lanes)
+  recycle(item => item.lane >= lanes)
   fill()
 }
 
 function motionChanged() {
-  active.value = []
+  recycle(() => true)
   fill()
 }
 
 watch(() => props.items, items => {
-  const visible = new Map(items.map(item => [item.id, item]))
+  available = new Map(items.map(item => [item.id, item]))
   // A deleted item can finish its current flight, but must not enter or replay.
-  active.value = active.value.filter(item => visible.has(item.id) || nodes.get(item.id)?.dataset.started === 'true')
-    .map(item => visible.has(item.id) ? { ...item, text: visible.get(item.id).text } : item)
-  queue = queue.filter(item => visible.has(item.id)).map(item => visible.get(item.id))
-  for (const item of [...items].reverse()) {
-    if (seen.has(item.id)) continue
-    seen.add(item.id)
-    if (seen.size > 200) seen.delete(seen.values().next().value)
-    queue.push(item)
-  }
-  queue = queue.slice(-24)
+  active.value = active.value.filter(item => available.has(item.id) || nodes.get(item.flight)?.dataset.started === 'true')
+    .map(item => available.has(item.id) ? { ...item, text: available.get(item.id).text } : item)
+  queue = queue.map(item => available.get(item.id)).filter(Boolean)
+  const scheduled = new Set([...active.value, ...queue].map(item => item.id))
+  queue.unshift(...[...available.values()].reverse().filter(item => !scheduled.has(item.id)))
   fill()
 }, { immediate: true })
 
@@ -123,10 +125,10 @@ onUnmounted(() => {
 
 <template>
   <div ref="stage" class="danmaku-layer" aria-hidden="true">
-    <span v-for="item in active" :key="item.id" class="danmaku-item"
-      :ref="node => node ? nodes.set(item.id, node) : nodes.delete(item.id)"
+    <span v-for="item in active" :key="item.flight" class="danmaku-item"
+      :ref="node => node ? nodes.set(item.flight, node) : nodes.delete(item.flight)"
       :style="{ '--lane': item.lane, '--danmaku-delay': `${item.delay}ms`, '--danmaku-offset': `${item.offset}px` }"
       @animationstart="$event.currentTarget.dataset.started = 'true'"
-      @animationend="finish(item.id)">{{ item.text }}</span>
+      @animationend="finish(item.flight)">{{ item.text }}</span>
   </div>
 </template>
