@@ -1,5 +1,7 @@
 import json
+import os
 import subprocess
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 import boto3
@@ -10,24 +12,87 @@ from fastapi import HTTPException
 from PIL import Image, UnidentifiedImageError
 
 
+RAINYUN_PREFIX = 'rainyun/'
+
+
+@dataclass
+class S3Settings:
+    endpoint: str
+    region: str
+    access_key: str = field(repr=False)
+    secret_key: str = field(repr=False)
+    buckets: dict[str, str]
+    public_endpoint: str = ''
+
+    @classmethod
+    def from_env(cls):
+        bucket_names = {kind: 'S3_' + kind.upper() + '_BUCKET' for kind in ('image', 'video', 'audio')}
+        names = ('S3_ENDPOINT', 'S3_ACCESS_KEY', 'S3_SECRET_KEY', *bucket_names.values())
+        values = {name: os.getenv(name, '').strip() for name in names}
+        if not any(values.values()):
+            return None
+        missing = [name for name, value in values.items() if not value]
+        if missing:
+            raise ValueError('Incomplete S3 configuration: ' + ', '.join(missing))
+        buckets = {kind: values[name] for kind, name in bucket_names.items()}
+        if len(set(buckets.values())) != len(buckets):
+            raise ValueError('Configure a different S3 bucket for each media type')
+        return cls(values['S3_ENDPOINT'], os.getenv('S3_REGION', '').strip() or 'rainyun',
+                   values['S3_ACCESS_KEY'], values['S3_SECRET_KEY'], buckets,
+                   os.getenv('S3_PUBLIC_ENDPOINT', '').strip())
+
+
+def s3_client(endpoint, access_key, secret_key, region, *, addressing_style='path', **options):
+    return boto3.client('s3', endpoint_url=endpoint, aws_access_key_id=access_key,
+        aws_secret_access_key=secret_key, region_name=region,
+        config=Config(signature_version='s3v4', s3={'addressing_style': addressing_style},
+                      connect_timeout=5, read_timeout=30, max_pool_connections=32,
+                      retries={'max_attempts': 3}, **options))
+
+
+def validate_public_endpoint(endpoint):
+    address = urlsplit(endpoint)
+    if (address.scheme != 'https' or not address.hostname or address.username is not None
+            or address.query or address.fragment):
+        raise ValueError('Public S3 download endpoint must use HTTPS and contain no credentials or query')
+
+
 class Storage:
-    def __init__(self, endpoint, access_key, secret_key, bucket, *, public_endpoint='',
+    def __init__(self, endpoint, access_key, secret_key, bucket, s3=None, *, public_endpoint='',
                  region='us-east-1', addressing_style='path'):
         self.bucket = bucket
-        config = Config(signature_version='s3v4', s3={'addressing_style': addressing_style},
-            connect_timeout=5, read_timeout=30, max_pool_connections=32, retries={'max_attempts': 3})
+        self.client = s3_client(endpoint, access_key, secret_key, region, addressing_style=addressing_style)
+        self.s3 = s3
+        self.public_client = None
+        if s3:
+            options = {'request_checksum_calculation': 'when_required', 'response_checksum_validation': 'when_required'}
+            self.cloud_client = s3_client(s3.endpoint, s3.access_key, s3.secret_key, s3.region, **options)
+            if s3.public_endpoint:
+                validate_public_endpoint(s3.public_endpoint)
+                self.public_client = s3_client(s3.public_endpoint, s3.access_key, s3.secret_key, s3.region, **options)
+            elif urlsplit(s3.endpoint).scheme == 'https':
+                validate_public_endpoint(s3.endpoint)
+                self.public_client = self.cloud_client
+        elif public_endpoint:
+            validate_public_endpoint(public_endpoint)
+            self.public_client = s3_client(public_endpoint, access_key, secret_key, region,
+                                            addressing_style=addressing_style)
 
-        def client(url):
-            return boto3.client('s3', endpoint_url=url, aws_access_key_id=access_key,
-                aws_secret_access_key=secret_key, region_name=region, config=config)
+    def key_for(self, key, kind):
+        return f'{RAINYUN_PREFIX}{kind}/{key}' if self.s3 else key
 
-        if public_endpoint:
-            address = urlsplit(public_endpoint)
-            if (address.scheme != 'https' or not address.hostname or address.username is not None
-                    or address.query or address.fragment):
-                raise ValueError('MINIO_PUBLIC_ENDPOINT must be a public HTTPS S3 endpoint')
-        self.client = client(endpoint)
-        self.public_client = client(public_endpoint) if public_endpoint else None
+    def location(self, key):
+        if not key.startswith(RAINYUN_PREFIX):
+            return self.client, self.bucket
+        if self.s3 is None:
+            raise RuntimeError('S3 configuration is required to access this object')
+        kind = key.removeprefix(RAINYUN_PREFIX).split('/', 1)[0]
+        return self.cloud_client, self.s3.buckets[kind]
+
+    def check_s3_buckets(self):
+        if self.s3:
+            for bucket in self.s3.buckets.values():
+                self.cloud_client.head_bucket(Bucket=bucket)
 
     def initialize(self):
         try:
@@ -46,27 +111,35 @@ class Storage:
         except ClientError as exc:
             if exc.response['Error']['Code'] not in ('NoSuchBucketPolicy', 'NoSuchBucketPolicyError'):
                 raise
+        self.check_s3_buckets()
 
     def health(self):
         self.client.head_bucket(Bucket=self.bucket)
+        self.check_s3_buckets()
 
     def put(self, key, path, mime):
-        self.client.upload_file(str(path), self.bucket, key, ExtraArgs={'ContentType': mime})
+        client, bucket = self.location(key)
+        client.upload_file(str(path), bucket, key, ExtraArgs={'ContentType': mime})
 
     def get(self, key, byte_range=None):
-        args = {'Bucket': self.bucket, 'Key': key}
+        client, bucket = self.location(key)
+        args = {'Bucket': bucket, 'Key': key}
         if byte_range:
             args['Range'] = byte_range
-        return self.client.get_object(**args)
+        return client.get_object(**args)
 
     def download_url(self, key, disposition):
+        if self.public_client is None or (self.s3 and not key.startswith(RAINYUN_PREFIX)):
+            return None
+        _, bucket = self.location(key)
         return self.public_client.generate_presigned_url('get_object', Params={
-            'Bucket': self.bucket, 'Key': key, 'ResponseContentDisposition': disposition,
+            'Bucket': bucket, 'Key': key, 'ResponseContentDisposition': disposition,
             'ResponseCacheControl': 'private, no-store',
         }, ExpiresIn=900)
 
     def delete(self, key):
-        self.client.delete_object(Bucket=self.bucket, Key=key)
+        client, bucket = self.location(key)
+        client.delete_object(Bucket=bucket, Key=key)
 
 
 IMAGE_TYPES = {'JPEG': 'image/jpeg', 'PNG': 'image/png', 'WEBP': 'image/webp', 'GIF': 'image/gif'}

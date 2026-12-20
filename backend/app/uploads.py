@@ -1,4 +1,5 @@
 import hashlib
+import json
 import logging
 import shutil
 import time
@@ -32,6 +33,7 @@ def validate_upload(filename, size):
 
 def store_completed(db, upload, directory, storage):
     merged = directory / 'merged'
+    had_merged_file = merged.exists()
     digest = hashlib.sha256()
     with merged.open('wb') as target:
         for part in range(upload.parts):
@@ -48,9 +50,22 @@ def store_completed(db, upload, directory, storage):
     if upload.size > LIMITS[kind]:
         raise HTTPException(413, '文件超过实际媒体类型的上传上限')
     media_id = upload.id
-    object_key, thumbnail_key = f'media/{media_id}', f'thumbnails/{media_id}.jpg' if thumb else None
+    staged = directory / 'objects.json'
+    if staged.exists():
+        object_key, thumbnail_key = json.loads(staged.read_text(encoding='utf-8'))
+    else:
+        object_key = f'media/{media_id}'
+        thumbnail_key = f'thumbnails/{media_id}.jpg' if thumb else None
+        # A prior attempt from before the upgrade may already have written to MinIO.
+        if not had_merged_file:
+            object_key = storage.key_for(object_key, kind)
+            if thumbnail_key:
+                thumbnail_key = storage.key_for(thumbnail_key, 'image')
+        staged_temp = directory / 'objects.json.tmp'
+        staged_temp.write_text(json.dumps([object_key, thumbnail_key]), encoding='utf-8')
+        staged_temp.replace(staged)
     storage.put(object_key, merged, mime)
-    if thumb:
+    if thumbnail_key:
         storage.put(thumbnail_key, thumb, 'image/jpeg')
     media = Media(id=media_id, title=upload.title, filename=upload.filename,
         object_key=object_key, thumbnail_key=thumbnail_key, mime=mime, type=kind,
@@ -61,7 +76,15 @@ def store_completed(db, upload, directory, storage):
 
 
 def clear_unfinished_objects(upload, directory, storage):
-    if upload.completed_media is None and (directory / upload.id / 'merged').exists():
+    if upload.completed_media is not None:
+        return
+    folder = directory / upload.id
+    staged = folder / 'objects.json'
+    if staged.exists():
+        for key in json.loads(staged.read_text(encoding='utf-8')):
+            if key:
+                storage.delete(key)
+    elif (folder / 'merged').exists():
         storage.delete(f'media/{upload.id}')
         storage.delete(f'thumbnails/{upload.id}.jpg')
 

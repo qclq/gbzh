@@ -61,6 +61,7 @@ class Media(Base):
 class VideoPlayback(Base):
     __tablename__ = 'video_playback'
     media_id: Mapped[str] = mapped_column(ForeignKey('media.id', ondelete='CASCADE'), primary_key=True)
+    object_prefix: Mapped[str | None] = mapped_column(String(200), nullable=True)
     size_720: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     size_360: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0)

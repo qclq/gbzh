@@ -34,7 +34,7 @@ from sqlalchemy.orm import Session
 
 from .models import User, LoginSession, Media, VideoPlayback, Comment, CommunityEntry, ContentRevision, Upload, UploadJob, ModerationLog, now, uid
 from .security import password_hash, verify_password, token_hash
-from .storage import Storage, inspect_media
+from .storage import S3Settings, Storage, inspect_media
 
 from .archive import LEGACY_COLUMNS, check_archive, column_config, columns_for
 from .community import install_community
@@ -102,6 +102,7 @@ class Settings:
     access_key: str = field(default_factory=lambda: os.getenv('MINIO_ROOT_USER', ''))
     secret_key: str = field(default_factory=lambda: os.getenv('MINIO_ROOT_PASSWORD', ''))
     bucket: str = field(default_factory=lambda: os.getenv('MINIO_BUCKET', 'shengying'))
+    s3: S3Settings | None = field(default_factory=S3Settings.from_env)
     admin_gbzh_password: str = field(default_factory=lambda: os.getenv('ADMIN_GBZH_PASSWORD', ''))
     admin_gbzs_password: str = field(default_factory=lambda: os.getenv('ADMIN_GBZS_PASSWORD', ''))
     upload_dir: Path = field(default_factory=lambda: Path(os.getenv('UPLOAD_DIR', '/app/uploads')))
@@ -217,7 +218,7 @@ def create_app(settings=None, engine=None, storage=None):
         raise ValueError('MEMBER_SESSION_SECONDS must be between 1 and 2592000')
     session_seconds = {'member': settings.member_session_seconds, 'admin': ADMIN_SESSION_SECONDS}
     engine = engine or create_engine(settings.database_url, pool_pre_ping=True, pool_size=8, max_overflow=4, pool_timeout=3, pool_recycle=900)
-    storage = storage or Storage(settings.endpoint, settings.access_key, settings.secret_key, settings.bucket,
+    storage = storage or Storage(settings.endpoint, settings.access_key, settings.secret_key, settings.bucket, settings.s3,
         public_endpoint=settings.public_storage_endpoint, region=settings.storage_region,
         addressing_style=settings.storage_addressing_style)
 
@@ -674,7 +675,7 @@ def create_app(settings=None, engine=None, storage=None):
                 raise HTTPException(404, '此清晰度的视频尚未生成')
             size = playback.size_720 if quality == '720p' else playback.size_360
             media = SimpleNamespace(filename=f'{Path(media.filename).stem}-{quality}.mp4', mime='video/mp4',
-                                    size=size, object_key=playback_key(media_id, quality))
+                                    size=size, object_key=playback_key(media_id, quality, playback.object_prefix))
         # Return loaded metadata and release the connection before any storage I/O.
         db.close()
         return media
@@ -685,9 +686,10 @@ def create_app(settings=None, engine=None, storage=None):
                          quality: Literal['720p', '360p'] | None = None,
                          user: User = Depends(current_user), db: Session = Depends(database)):
         media = await run_in_threadpool(media_metadata, media_id, db, quality=None if download else quality)
-        if download and request.method == 'GET' and settings.public_storage_endpoint:
+        if download and request.method == 'GET':
             url = await run_in_threadpool(storage.download_url, media.object_key, media_disposition(media.filename, True))
-            return RedirectResponse(url, status_code=307)
+            if url:
+                return RedirectResponse(url, status_code=307)
         return await stream_file(media, media.object_key, request, download)
 
     @app.get('/api/media/{media_id}/thumbnail')
@@ -704,8 +706,14 @@ def create_app(settings=None, engine=None, storage=None):
             raise HTTPException(403, '只能删除自己上传的媒体')
         # Keep metadata if object storage fails, allowing a safe retry.
         if media.type == 'video':
+            playback = db.get(VideoPlayback, media.id)
             for quality in PROFILES:
-                storage.delete(playback_key(media.id, quality))
+                key = playback_key(media.id, quality, playback.object_prefix if playback else None)
+                storage.delete(key)
+                if playback is None or not playback.ready:
+                    cloud_key = storage.key_for(playback_key(media.id, quality), 'video')
+                    if cloud_key != key:
+                        storage.delete(cloud_key)
             db.execute(delete(VideoPlayback).where(VideoPlayback.media_id == media.id))
         storage.delete(media.object_key)
         if media.thumbnail_key:

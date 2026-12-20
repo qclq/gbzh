@@ -3,7 +3,9 @@ import json
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy import create_engine, select
@@ -12,6 +14,8 @@ from sqlalchemy.orm import Session
 from app.main import create_app, Settings
 from app.models import Base, User
 from app.security import password_hash
+from app.storage import S3Settings, Storage
+from app.uploads import clear_unfinished_objects, store_completed
 
 
 class FakeStorage:
@@ -23,6 +27,12 @@ class FakeStorage:
 
     def health(self):
         pass
+
+    def key_for(self, key, kind):
+        return key
+
+    def download_url(self, key, disposition):
+        return None
 
     def put(self, key, path, mime):
         self.objects[key] = (Path(path).read_bytes(), mime)
@@ -42,6 +52,54 @@ class FakeStorage:
 
     def delete(self, key):
         self.objects.pop(key, None)
+
+
+@pytest.mark.parametrize(('kind', 'mime', 'thumbnail'), [
+    ('image', 'image/png', True),
+    ('video', 'video/mp4', True),
+    ('audio', 'audio/mpeg', False),
+])
+def test_rainyun_upload_routes_media_and_preserves_legacy_reads(tmp_path, monkeypatch, kind, mime, thumbnail):
+    local, cloud = Mock(), Mock()
+    monkeypatch.setattr('app.storage.s3_client', Mock(side_effect=[local, cloud]))
+    buckets = {'image': 'image-bucket', 'video': 'video-bucket', 'audio': 'audio-bucket'}
+    config = S3Settings('https://storage.example.test', 'rainyun', 'test-access', 'test-secret', buckets)
+    storage = Storage('http://minio:9000', 'local-user', 'local-password', 'legacy-bucket', config)
+    storage.initialize()
+    assert [call.kwargs['Bucket'] for call in cloud.head_bucket.call_args_list] == list(buckets.values())
+    cloud.create_bucket.assert_not_called()
+    cloud.delete_bucket_policy.assert_not_called()
+
+    content = b'media'
+    upload = SimpleNamespace(id='upload-id', parts=1, size=len(content), completed_media=None,
+        sha256=hashlib.sha256(content).hexdigest(), title='素材', filename='sample', year=2024, column='总', owner='owner')
+    folder = tmp_path / upload.id
+    folder.mkdir()
+    (folder / '0').write_bytes(content)
+    thumb = folder / 'merged.jpg' if thumbnail else None
+    monkeypatch.setattr('app.uploads.inspect_media', lambda _: (kind, mime, thumb))
+    original_key = f'rainyun/{kind}/media/{upload.id}'
+    thumb_key = f'rainyun/image/thumbnails/{upload.id}.jpg'
+
+    cloud.upload_file.side_effect = OSError('temporary connection failure')
+    with pytest.raises(OSError):
+        store_completed(Mock(), upload, folder, storage)
+    clear_unfinished_objects(upload, tmp_path, storage)
+    deleted = [(call.kwargs['Bucket'], call.kwargs['Key']) for call in cloud.delete_object.call_args_list]
+    assert deleted == [(buckets[kind], original_key)] + ([(buckets['image'], thumb_key)] if thumbnail else [])
+
+    cloud.upload_file.reset_mock()
+    cloud.upload_file.side_effect = None
+    media = store_completed(Mock(), upload, folder, storage)
+    cloud.upload_file.assert_any_call(str(folder / 'merged'), buckets[kind], original_key, ExtraArgs={'ContentType': mime})
+    assert media.object_key == original_key
+    assert media.thumbnail_key == (thumb_key if thumbnail else None)
+    if thumbnail:
+        cloud.upload_file.assert_any_call(str(thumb), buckets['image'], thumb_key, ExtraArgs={'ContentType': 'image/jpeg'})
+    storage.get(media.object_key, 'bytes=0-2')
+    cloud.get_object.assert_called_once_with(Bucket=buckets[kind], Key=original_key, Range='bytes=0-2')
+    storage.get('media/old-id')
+    local.get_object.assert_called_once_with(Bucket='legacy-bucket', Key='media/old-id')
 
 
 def make_client(tmp_path):

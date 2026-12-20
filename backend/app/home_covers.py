@@ -40,6 +40,10 @@ def cover_key(cover_id):
     return f'home-covers/{cover_id}.jpg'
 
 
+def stored_cover_key(row):
+    return row.get('object_key') or cover_key(row['id'])
+
+
 def public_covers(version, covers):
     return {'version': version, 'covers': [
         {'id': row['id'], 'title': row['title'], 'url': f"/api/home-covers/{row['id']}/image"}
@@ -79,16 +83,18 @@ def install_home_covers(app, database, current_user, admin_user, storage, runtim
             db.close()
             if row is None:
                 raise HTTPException(404, '封面不存在')
-            return SimpleNamespace(filename=f'{cover_id}.jpg', mime='image/jpeg', size=row['size'])
+            media = SimpleNamespace(filename=f'{cover_id}.jpg', mime='image/jpeg', size=row['size'])
+            return media, stored_cover_key(row)
 
-        return await stream_file(await run_in_threadpool(metadata), cover_key(cover_id), request)
+        media, key = await run_in_threadpool(metadata)
+        return await stream_file(media, key, request)
 
-    def remove_objects(ids):
-        for cover_id in ids:
+    def remove_objects(keys):
+        for key in keys:
             try:
-                storage.delete(cover_key(cover_id))
+                storage.delete(key)
             except Exception:
-                logger.warning('Could not remove unused home cover %s', cover_id, exc_info=True)
+                logger.warning('Could not remove unused home cover %s', key, exc_info=True)
 
     @app.put('/api/admin/home-covers')
     def save_home_covers(manifest: Annotated[str, Form(max_length=8192)],
@@ -130,9 +136,10 @@ def install_home_covers(app, database, current_user, admin_user, storage, runtim
                         with closing(storage.get(media.thumbnail_key)['Body']) as body, destination.open('wb') as output:
                             shutil.copyfileobj(body, output)
                     cover_id = uid()
-                    created.append(cover_id)
-                    storage.put(cover_key(cover_id), destination, 'image/jpeg')
-                    rows.append({'id': cover_id, 'title': title, 'size': destination.stat().st_size})
+                    key = storage.key_for(cover_key(cover_id), 'image')
+                    created.append(key)
+                    storage.put(key, destination, 'image/jpeg')
+                    rows.append({'id': cover_id, 'title': title, 'size': destination.stat().st_size, 'object_key': key})
             version = selection.version + 1
             saved = db.execute(update(HomeCoverSettings).where(
                 HomeCoverSettings.id == 1, HomeCoverSettings.version == selection.version
@@ -150,5 +157,6 @@ def install_home_covers(app, database, current_user, admin_user, storage, runtim
         # A failed commit confirmation can leave the new rows published. Retain their objects in that case.
         db.commit()
         runtime.emit('home-covers', 'home')
-        remove_objects(existing.keys() - {row['id'] for row in rows})
+        retained_ids = {row['id'] for row in rows}
+        remove_objects(stored_cover_key(row) for identifier, row in existing.items() if identifier not in retained_ids)
         return public_covers(version, rows)

@@ -20,8 +20,8 @@ WORKER_LOCK = 70432602
 log = logging.getLogger(__name__)
 
 
-def playback_key(media_id, quality):
-    return f'playback/{media_id}/{quality}.mp4'
+def playback_key(media_id, quality, object_prefix=None):
+    return f'{object_prefix or f"playback/{media_id}"}/{quality}.mp4'
 
 
 def encode_playback(source, target, quality):
@@ -76,8 +76,9 @@ def process_video(bind, storage, runtime):
                 playback = db.get(VideoPlayback, media_id) or VideoPlayback(media_id=media_id)
                 if playback.ready:
                     return True
+                playback.object_prefix = storage.key_for(f'playback/{media_id}', 'video')
                 for quality, path in files.items():
-                    storage.put(playback_key(media_id, quality), path, 'video/mp4')
+                    storage.put(playback_key(media_id, quality, playback.object_prefix), path, 'video/mp4')
                 playback.size_720, playback.size_360 = sizes['720p'], sizes['360p']
                 db.add(playback)
                 db.commit()
