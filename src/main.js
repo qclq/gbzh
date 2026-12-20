@@ -12,8 +12,10 @@ import 'element-plus/es/components/message/style/css'
 import 'element-plus/es/components/message-box/style/css'
 
 import App from './App.vue'
+import { applyTheme } from './theme'
 import './style.css'
 
+applyTheme()
 const app = createApp(App)
 for (const component of [ElAlert, ElButton, ElDialog, ElForm, ElFormItem, ElIcon, ElInput, ElOption, ElSelect]) {
   app.component(component.name, component)

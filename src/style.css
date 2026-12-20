@@ -82,6 +82,61 @@
   --el-font-family: inherit;
 }
 
+:root[data-custom-theme] {
+  --bg-page: color-mix(in srgb, var(--theme-background) 16%, #fafafa);
+  --bg-surface: color-mix(in srgb, var(--theme-background) 5%, #fff);
+  --bg-panel: color-mix(in srgb, var(--theme-background) 13%, #fafafa);
+  --bg-sidebar: color-mix(in srgb, var(--theme-background) 23%, #f7f7f7);
+  --bg-banner: color-mix(in srgb, var(--theme-background) 25%, #f5f5f5);
+  --bg-cover-stage: color-mix(in srgb, var(--theme-background) 38%, #e9e9e9);
+  --bg-hover: color-mix(in srgb, var(--theme-background) 20%, #f7f7f7);
+  --bg-input: color-mix(in srgb, var(--theme-background) 3%, #fff);
+  --bg-tag: color-mix(in srgb, var(--bg-surface) 90%, transparent);
+
+  --border-subtle: color-mix(in srgb, var(--theme-background) 20%, #e5e5e5);
+  --border-default: color-mix(in srgb, var(--theme-background) 27%, #d8d8d8);
+  --border-strong: color-mix(in srgb, var(--theme-background) 34%, #aaa);
+  --border-accent: var(--gold-bright);
+
+  --ink-deep: color-mix(in srgb, var(--gold-primary) 24%, #252525);
+  --ink-primary: var(--ink-deep);
+  --ink-secondary: color-mix(in srgb, var(--ink-deep) 85%, #777);
+  --ink-muted: color-mix(in srgb, var(--ink-deep) 68%, #898989);
+  --ink-subtle: var(--ink-muted);
+  --ink-faint: color-mix(in srgb, var(--ink-deep) 54%, #8c8c8c);
+
+  --gold-primary: color-mix(in srgb, var(--theme-accent) 35%, #151515);
+  --gold-hover: color-mix(in srgb, var(--gold-primary) 86%, #111);
+  --gold-deep: var(--gold-hover);
+  --gold-bright: color-mix(in srgb, var(--gold-primary) 78%, var(--theme-accent));
+  --gold-soft: color-mix(in srgb, var(--gold-primary) 11%, var(--bg-input));
+  --gold-glow: color-mix(in srgb, var(--gold-primary) 58%, #fff);
+  --accent-live: var(--gold-bright);
+  --accent-sand: color-mix(in srgb, var(--theme-background) 26%, #eee);
+  --accent-clay: color-mix(in srgb, var(--theme-accent) 20%, #eee);
+
+  --theme-light-shade: var(--bg-sidebar);
+  --theme-deep-shade: var(--bg-banner);
+  --theme-brand-shade: color-mix(in srgb, var(--ink-deep) 82%, #777);
+  --theme-on-dark: color-mix(in srgb, var(--theme-accent) 25%, #fff);
+  --theme-decoration: color-mix(in srgb, var(--gold-bright) 16%, transparent);
+  --theme-avatar: color-mix(in srgb, var(--theme-background) 40%, #eee);
+  --theme-header: color-mix(in srgb, var(--bg-page) 88%, transparent);
+  --theme-float: color-mix(in srgb, var(--bg-surface) 94%, transparent);
+
+  --el-color-primary-light-3: color-mix(in srgb, var(--gold-primary) 92%, #fff);
+  --el-color-primary-light-5: color-mix(in srgb, var(--gold-primary) 58%, #fff);
+  --el-color-primary-light-7: color-mix(in srgb, var(--gold-primary) 34%, #fff);
+  --el-color-primary-light-8: color-mix(in srgb, var(--gold-primary) 22%, #fff);
+  --el-border-color-lighter: var(--border-subtle);
+}
+
+@supports (color: oklch(from red min(l, 0.46) c h)) {
+  :root[data-custom-theme] {
+    --gold-primary: oklch(from var(--theme-accent) min(l, 0.46) c h);
+  }
+}
+
 /* ==========================================================================
    Base Reset & Element Defaults
    ========================================================================== */
@@ -200,7 +255,7 @@ a:hover {
 }
 
 .brand-icon {
-  background: linear-gradient(145deg, #473d31 0%, var(--ink-deep) 100%);
+  background: linear-gradient(145deg, var(--theme-brand-shade, #473d31) 0%, var(--ink-deep) 100%);
   color: var(--ink-inverse);
   width: 43px;
   height: 46px;
@@ -234,9 +289,9 @@ a:hover {
 .auth-story {
   padding: 44px 10%;
   background:
-    radial-gradient(circle at 18% 12%, rgba(176, 137, 68, 0.14), transparent 46%),
-    radial-gradient(circle at 86% 84%, rgba(138, 120, 90, 0.14), transparent 50%),
-    linear-gradient(160deg, #eee5d5 0%, #e1d5c0 100%);
+    radial-gradient(circle at 18% 12%, var(--theme-decoration, rgba(176, 137, 68, 0.14)), transparent 46%),
+    radial-gradient(circle at 86% 84%, var(--theme-decoration, rgba(138, 120, 90, 0.14)), transparent 50%),
+    linear-gradient(160deg, var(--theme-light-shade, #eee5d5) 0%, var(--theme-deep-shade, #e1d5c0) 100%);
   border-right: 1px solid var(--border-default);
 }
 
@@ -288,13 +343,9 @@ a:hover {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
   color: var(--ink-subtle);
   font-size: 11px;
-}
-
-.auth-top span {
-  font-size: 25px;
-  color: var(--gold-bright);
 }
 
 .auth-form {
@@ -361,7 +412,7 @@ a:hover {
 .sidebar {
   width: 220px;
   flex-shrink: 0;
-  background: linear-gradient(180deg, #efe7d8 0%, #e7dcc8 100%);
+  background: linear-gradient(180deg, var(--theme-light-shade, #efe7d8) 0%, var(--theme-deep-shade, #e7dcc8) 100%);
   border-right: 1px solid var(--border-default);
   padding: 34px 22px;
   position: fixed;
@@ -397,7 +448,7 @@ a:hover {
 
 .nav-item.active {
   color: var(--ink-inverse);
-  background: linear-gradient(135deg, #473d31 0%, var(--ink-deep) 100%);
+  background: linear-gradient(135deg, var(--theme-brand-shade, #473d31) 0%, var(--ink-deep) 100%);
   box-shadow: 0 3px 10px rgba(59, 51, 41, 0.16);
 }
 
@@ -471,7 +522,7 @@ a:hover {
   width: 35px;
   height: 35px;
   border-radius: 50%;
-  background: linear-gradient(145deg, #e7d9bd, #d5c3a0);
+  background: linear-gradient(145deg, var(--theme-light-shade, #e7d9bd), var(--theme-avatar, #d5c3a0));
   color: var(--ink-deep);
   display: grid;
   place-items: center;
@@ -520,7 +571,7 @@ header {
   justify-content: space-between;
   padding: 0 48px;
   border-bottom: 1px solid var(--border-subtle);
-  background: rgba(246, 241, 231, 0.88);
+  background: var(--theme-header, rgba(246, 241, 231, 0.88));
   backdrop-filter: blur(8px);
   font-size: 11px;
 }
@@ -617,8 +668,8 @@ footer {
 .collection-banner {
   padding: 30px 35px;
   background:
-    radial-gradient(circle at 86% 50%, rgba(176, 137, 68, 0.16), transparent 56%),
-    linear-gradient(135deg, #efe7d8 0%, #e4d8c3 100%);
+    radial-gradient(circle at 86% 50%, var(--theme-decoration, rgba(176, 137, 68, 0.16)), transparent 56%),
+    linear-gradient(135deg, var(--theme-light-shade, #efe7d8) 0%, var(--theme-deep-shade, #e4d8c3) 100%);
   border: 1px solid var(--border-default);
   border-radius: 10px;
   display: flex;
@@ -733,7 +784,7 @@ footer {
   border-radius: 12px;
   overflow: hidden;
   border: 1px solid var(--border-default);
-  background: linear-gradient(125deg, #efe7d8 0%, #e1d5c1 52%, var(--bg-cover-stage) 100%);
+  background: linear-gradient(125deg, var(--theme-light-shade, #efe7d8) 0%, var(--theme-deep-shade, #e1d5c1) 52%, var(--bg-cover-stage) 100%);
   cursor: pointer;
   box-shadow: var(--shadow-sm);
   transition: transform 0.22s ease, box-shadow 0.22s ease, border-color 0.22s ease;
@@ -991,7 +1042,7 @@ footer {
   align-items: center;
   justify-content: center;
   color: var(--gold-deep);
-  background: linear-gradient(155deg, #efe7d8, #dfd2bc);
+  background: linear-gradient(155deg, var(--theme-light-shade, #efe7d8), var(--theme-deep-shade, #dfd2bc));
 }
 
 .media-placeholder .el-icon {
@@ -1127,7 +1178,7 @@ footer {
   align-items: center;
   gap: 12px;
   border: 1px solid var(--border-default);
-  background: rgba(253, 250, 244, 0.94);
+  background: var(--theme-float, rgba(253, 250, 244, 0.94));
   backdrop-filter: blur(8px);
   padding: 10px 15px;
   border-radius: 40px;
@@ -1137,8 +1188,8 @@ footer {
 
 .music-disc {
   border-radius: 50%;
-  background: linear-gradient(145deg, #4a3f32 0%, var(--ink-deep) 100%);
-  color: #f4dca6;
+  background: linear-gradient(145deg, var(--theme-brand-shade, #4a3f32) 0%, var(--ink-deep) 100%);
+  color: var(--theme-on-dark, #f4dca6);
   width: 34px;
   height: 34px;
   display: grid;
@@ -2050,9 +2101,6 @@ footer {
   }
   .auth-form {
     margin: 35px auto;
-  }
-  .auth-top {
-    display: none;
   }
   .danmaku-layer {
     --danmaku-row: 28px;

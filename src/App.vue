@@ -1,10 +1,11 @@
 <script setup>
-import {Picture, VideoCamera, Headset, Plus, ArrowRight, Search, Close, SwitchButton, Lock, User, FolderOpened, VideoPlay, VideoPause} from '@element-plus/icons-vue'
+import {Picture, VideoCamera, Headset, Plus, ArrowRight, Search, Close, SwitchButton, Lock, User, FolderOpened, VideoPlay, VideoPause, Brush} from '@element-plus/icons-vue'
 import {useArchive} from './useArchive'
 import { computed, defineAsyncComponent, ref } from 'vue'
 import { communityScope } from './useCommunityFeed'
 import HomeCoverCarousel from './HomeCoverCarousel.vue'
 import SiteHelp from './SiteHelp.vue'
+import ThemeSettings from './ThemeSettings.vue'
 import { ElTable, ElTableColumn, ElTag } from 'element-plus'
 import 'element-plus/es/components/table/style/css'
 import 'element-plus/es/components/tag/style/css'
@@ -26,6 +27,7 @@ const { data, user, page, authMode, admin, year, column, years, query, filter, s
   post, posting, deleteComment, audit, music, muted, musicStatus, toggleMusic, mute, mediaError } = useArchive()
 
 const community = ref(null), moderator = ref(null), previewPlayer = ref(null)
+const themeOpen = ref(false)
 const featuredYear = computed(() => memberArchive.value?.year ?? years.value[0])
 const communityParams = computed(() => {
   if (page.value === 'years') return { zone: 'home' }
@@ -101,6 +103,33 @@ function cancelPull() {
   align-items: center;
   column-gap: 20px;
 }
+.main-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.theme-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 44px;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+.theme-trigger .el-icon {
+  font-size: 15px;
+}
+@media (max-width: 420px) {
+  .main-header-actions {
+    gap: 4px;
+  }
+  .main-header-actions .theme-trigger {
+    width: 44px;
+    font-size: 0;
+    gap: 0;
+  }
+}
 .member-archive {
   display: flex;
   width: 100%;
@@ -144,6 +173,7 @@ function cancelPull() {
 </style>
 
 <template>
+ <ThemeSettings v-model="themeOpen" />
  <el-dialog v-model="passwordOpen" title="修改密码" width="min(92vw, 420px)"
     :close-on-click-modal="!passwordBusy" :close-on-press-escape="!passwordBusy"
     :show-close="!passwordBusy" @closed="clearPasswordForm">
@@ -167,7 +197,14 @@ function cancelPull() {
  </div>
  <div v-else-if="page==='login'" class="auth-shell">
   <div class="auth-story"><div class="brand"><span class="brand-icon">声</span><div>声影<span>播音中心 · 影像纪念馆</span></div></div><div class="auth-copy"><div class="eyebrow">OUR VOICES. OUR STORIES.</div><h1>有些声音，<br>值得被一直记得。</h1><p>从第一次试音，到最后一次说再见。<br>把我们的故事，留在这里。</p><img src="/art/studio.svg" alt="播音室插画"><span class="caption">每一帧，都是青春的回响。 / EST. 1999</span></div></div>
-  <div class="auth-panel"><div class="auth-top">播音中心内部成员空间 <span>✳</span></div><div class="auth-form"><div class="eyebrow">WELCOME BACK</div><h2>{{authMode==='register'?'让故事，有你的名字':authMode==='admin'?'管理我们的共同记忆':'好久不见，老朋友。'}}</h2><p>登录声影，重逢那些闪闪发光的日子。</p><el-form label-position="top" :disabled="authBusy" @submit.prevent="login()"><div class="form-row" v-if="authMode==='register'"><el-form-item label="所属年级"><el-select v-model="form.year" placeholder="请选择您所属年纪"><el-option v-for="y in years" :key="y" :value="y" :label="y+' 级'"/></el-select></el-form-item><el-form-item label="所属栏目"><el-select v-model="form.column" placeholder="请选择栏目"><el-option v-for="c in registrationColumns.filter(item=>item!=='总')" :key="c" :value="c"/></el-select></el-form-item></div><el-form-item :label="authMode==='admin'?'管理员账号':'姓名'"><el-input v-model="form.name" autocomplete="username" placeholder="请输入你的姓名 / 账号" size="large"/></el-form-item><el-form-item label="密码"><el-input v-model="form.password" type="password" :autocomplete="authMode==='register'?'new-password':'current-password'" show-password placeholder="请输入密码" size="large"/></el-form-item>
+  <div class="auth-panel">
+   <div class="auth-top">
+    播音中心内部成员空间
+    <button type="button" class="text-button theme-trigger" aria-haspopup="dialog" @click="themeOpen = true">
+     <el-icon aria-hidden="true"><Brush /></el-icon> 页面主题
+    </button>
+   </div>
+   <div class="auth-form"><div class="eyebrow">WELCOME BACK</div><h2>{{authMode==='register'?'让故事，有你的名字':authMode==='admin'?'管理我们的共同记忆':'好久不见，老朋友。'}}</h2><p>登录声影，重逢那些闪闪发光的日子。</p><el-form label-position="top" :disabled="authBusy" @submit.prevent="login()"><div class="form-row" v-if="authMode==='register'"><el-form-item label="所属年级"><el-select v-model="form.year" placeholder="请选择您所属年纪"><el-option v-for="y in years" :key="y" :value="y" :label="y+' 级'"/></el-select></el-form-item><el-form-item label="所属栏目"><el-select v-model="form.column" placeholder="请选择栏目"><el-option v-for="c in registrationColumns.filter(item=>item!=='总')" :key="c" :value="c"/></el-select></el-form-item></div><el-form-item :label="authMode==='admin'?'管理员账号':'姓名'"><el-input v-model="form.name" autocomplete="username" placeholder="请输入你的姓名 / 账号" size="large"/></el-form-item><el-form-item label="密码"><el-input v-model="form.password" type="password" :autocomplete="authMode==='register'?'new-password':'current-password'" show-password placeholder="请输入密码" size="large"/></el-form-item>
     <label v-if="authMode==='login'" class="remember-account">
       <input type="checkbox" :checked="rememberAccount" :disabled="authBusy"
         @change="updateRememberedAccount($event.target.checked)">
@@ -187,7 +224,16 @@ function cancelPull() {
  </div>
  <div v-else class="app-shell">
   <aside class="sidebar"><div class="brand"><span class="brand-icon">声</span><div>声影<span>播音中心影像纪念馆</span></div></div><div class="nav-label">我们的记忆 / MEMORIES</div><button class="nav-item" :class="{active:page!=='admin'}" @click="page='years'"><el-icon><FolderOpened/></el-icon> 影像纪念馆 <span>↗</span></button><button v-if="admin" class="nav-item" :class="{active:page==='admin'}" @click="page='admin'"><el-icon><User/></el-icon> 管理工作台 <b>{{pending}}</b></button><div class="side-note"><p>让声音有迹可循，<br>让青春有处安放。</p><div class="line-art" aria-hidden="true"><i v-for="(height,index) in [8,16,11,22,13,27,19,12,24,15,9,18]" :key="index" :style="{height:height+'px'}"></i></div><small>始于 1999，故事仍在继续</small></div><div class="sidebar-bottom"><div class="avatar">{{user.name.slice(-2)}}</div><div><strong>{{user.name}}</strong><small>{{admin?'管理员':'播音中心 · 成员'}}</small></div><button v-if="!admin" class="icon-button" @click="passwordOpen=true" aria-label="修改密码" title="修改密码"><el-icon><Lock/></el-icon></button><button class="icon-button" @click="logout" aria-label="退出登录"><el-icon><SwitchButton/></el-icon></button></div></aside>
-  <main @touchstart.passive="pullStart" @touchmove.passive="pullMove" @touchend.passive="pullEnd" @touchcancel="cancelPull"><header><div class="breadcrumb"><span @click="page='years'">影像纪念馆</span><template v-if="page==='columns'||page==='wall'"> <i>/</i> <span @click="page='columns'">{{year}} 级</span></template><template v-if="page==='wall'"><i>/</i><b>{{column==='总'?'年级总览':column}}</b></template><template v-if="page==='admin'"><i>/</i>管理工作台</template></div><div class="header-right"><span class="live-dot"></span> 青春永不散场 <el-button text :loading="refreshing" @click="refreshPage">刷新页面数据</el-button></div></header>
+  <main @touchstart.passive="pullStart" @touchmove.passive="pullMove" @touchend.passive="pullEnd" @touchcancel="cancelPull">
+   <header>
+    <div class="breadcrumb"><span @click="page='years'">影像纪念馆</span><template v-if="page==='columns'||page==='wall'"> <i>/</i> <span @click="page='columns'">{{year}} 级</span></template><template v-if="page==='wall'"><i>/</i><b>{{column==='总'?'年级总览':column}}</b></template><template v-if="page==='admin'"><i>/</i>管理工作台</template></div>
+    <div class="main-header-actions">
+     <button type="button" class="text-button theme-trigger" aria-haspopup="dialog" @click="themeOpen = true">
+      <el-icon aria-hidden="true"><Brush /></el-icon> 页面主题
+     </button>
+     <div class="header-right"><span class="live-dot"></span> 青春永不散场 <el-button text :loading="refreshing" @click="refreshPage">刷新页面数据</el-button></div>
+    </div>
+   </header>
   <div v-if="pull || refreshing" class="refresh-status" role="status">{{ refreshing ? "正在刷新…" : pull >= 72 ? "松开刷新" : "下拉刷新" }}</div>
   <div class="content">
    <component :is="communityParams ? DanmakuChannel : 'div'" :key="activeScope"
