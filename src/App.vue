@@ -4,6 +4,7 @@ import {useArchive} from './useArchive'
 import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { communityScope } from './useCommunityFeed'
 import HomeCoverCarousel from './HomeCoverCarousel.vue'
+import EmbeddedVideoPlayer from './EmbeddedVideoPlayer.vue'
 import SiteHelp from './SiteHelp.vue'
 import ThemeSettings from './ThemeSettings.vue'
 import { ElTable, ElTableColumn, ElTag } from 'element-plus'
@@ -393,6 +394,10 @@ function cancelPull() {
  <UploadDialog v-if="uploadOpen && user" v-model="uploadOpen" :year="year" :column="column"
    :limits="uploadLimits" @uploaded="uploaded" />
  <el-dialog :model-value="!!selected" @close="closePreview" width="min(1050px, 95vw)" class="preview-dialog" :show-close="false"><template v-if="selected"><div class="preview-layout"><DanmakuChannel :key="selected.id" :params="mediaParams" :update="liveUpdate" :admin="admin" :media-type="selected.type" :player="previewPlayer" media>
-  <button class="preview-close" @click="closePreview" aria-label="关闭预览"><el-icon><Close/></el-icon></button><img v-if="selected.type==='image'" :src="mediaUrl" :alt="selected.title" @error="mediaError"><video v-else-if="selected.type==='video'" ref="previewPlayer" :src="mediaUrl" :poster="selected.url || undefined" preload="metadata" playsinline controls @error="mediaError"/><div v-else class="audio-preview"><el-icon><Headset/></el-icon><h2>{{selected.title}}</h2><audio ref="previewPlayer" :src="mediaUrl" preload="metadata" controls @error="mediaError"/></div>
+  <button class="preview-close" @click="closePreview" aria-label="关闭预览"><el-icon><Close/></el-icon></button>
+  <img v-if="selected.type==='image'" :src="mediaUrl" :alt="selected.title" @error="mediaError">
+  <EmbeddedVideoPlayer v-else-if="selected.type==='video'" :src="mediaUrl" :poster="selected.url || undefined"
+    :title="selected.title" @player="previewPlayer = $event" />
+  <div v-else class="audio-preview"><el-icon><Headset/></el-icon><h2>{{selected.title}}</h2><audio ref="previewPlayer" :src="mediaUrl" preload="metadata" controls @error="mediaError"/></div>
 </DanmakuChannel><div class="comment-panel"><span class="eyebrow">A MOMENT TO REMEMBER</span><h2>{{selected.title}}</h2><p>{{selected.name}} · {{selected.date}}</p><div class="preview-actions"><a :href="selected.download_url" :download="selected.filename">↓ 下载原文件</a><el-button v-if="admin||selected.owner===user?.id" text type="danger" @click="removeMedia(selected)">删除</el-button></div><h4>记忆留言 · {{comments.filter(c=>!c.deleted).length}}</h4><div class="comment-list"><p v-if="!comments.length" class="muted">写下第一句留言，让记忆有回响。</p><article v-for="c in comments.filter(c=>!c.parent)" :key="c.id"><strong>{{c.name}}</strong><p>{{c.text}}</p><div><button class="text-button" @click="reply=c">回复</button><button v-if="!c.deleted && (admin || c.user === user?.id)" class="text-button" @click="deleteComment(c)">删除</button><button v-if="comments.some(x=>x.parent===c.id)" class="text-button" @click="expanded[c.id]=!expanded[c.id]">{{expanded[c.id]?'收起':'展开'}}回复</button></div><div v-if="expanded[c.id]" class="replies"><article v-for="r in comments.filter(x=>x.parent===c.id)" :key="r.id"><strong>{{r.name}}</strong><p>{{r.text}}</p><button v-if="!r.deleted && (admin || r.user === user?.id)" class="text-button" @click="deleteComment(r)">删除</button></article></div></article></div><div class="comment-compose"><small v-if="reply">回复 {{reply.name || '已删除的评论'}} <button class="text-button" @click="reply=null">取消</button></small><el-input v-model="comment" type="textarea" :rows="3" maxlength="500" placeholder="那时候的你，还记得吗？"/><el-button type="primary" :loading="posting" @click="post" :disabled="!comment.trim()">留下这句话 ↗</el-button></div></div></div></template></el-dialog>
 </template>
