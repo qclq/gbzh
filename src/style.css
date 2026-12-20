@@ -908,68 +908,51 @@ footer {
   color: var(--ink-muted);
 }
 
-.scroll-controls {
+.gallery-pagination {
   display: flex;
   align-items: center;
-  gap: 8px;
-}
-
-.scroll-controls small {
-  font-size: 9px;
-  color: var(--ink-subtle);
-  margin-right: 12px;
-}
-
-.scroll-controls button {
-  border: 1px solid var(--border-default);
-  background: var(--bg-surface);
+  justify-content: center;
+  gap: 12px;
+  margin-top: 18px;
   color: var(--ink-secondary);
-  border-radius: 50%;
-  width: 28px;
-  height: 28px;
+  font-size: 12px;
 }
 
-.scroll-controls button:hover {
-  border-color: var(--gold-primary);
-  color: var(--gold-primary);
-  background: var(--gold-soft);
+.gallery-heading {
+  scroll-margin-block-start: 20px;
 }
 
 .media-wall {
-  display: flex;
-  gap: 21px;
-  overflow-x: auto;
-  padding: 5px 2px 24px;
-  scroll-snap-type: x mandatory;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) var(--bg-panel);
+  display: grid;
+  grid-template-columns: repeat(var(--gallery-columns, 2), minmax(0, 1fr));
+  gap: 10px;
 }
 
 .memory-card {
-  flex: 0 0 282px;
+  min-width: 0;
   text-align: left;
   background: var(--bg-surface);
   padding: 0;
   border: 1px solid var(--border-subtle);
   border-radius: 9px;
   overflow: hidden;
-  scroll-snap-align: start;
   transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
 }
 
 .memory-card:hover {
-  transform: translateY(-4px);
+  transform: translateY(-2px);
   border-color: var(--border-accent);
   box-shadow: var(--shadow-md);
 }
 
 .memory-image {
-  height: 230px;
+  aspect-ratio: 3 / 2;
   position: relative;
   background: var(--bg-banner);
 }
 
 .memory-image img {
+  display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -984,78 +967,64 @@ footer {
 
 .media-type {
   position: absolute;
-  top: 13px;
-  right: 12px;
-  background: rgba(253, 250, 244, 0.92);
+  top: 5px;
+  right: 5px;
+  background: var(--bg-tag);
   color: var(--ink-deep);
-  border: 1px solid rgba(59, 51, 41, 0.12);
-  padding: 5px 8px;
-  font-size: 7px;
-  letter-spacing: 1px;
+  padding: 2px 4px;
+  font-size: 9px;
   font-weight: 600;
   border-radius: 3px;
 }
 
 .photo-author {
   position: absolute;
-  bottom: 15px;
-  left: 17px;
+  right: 6px;
+  bottom: 5px;
+  left: 6px;
   font-size: 10px;
   color: var(--ink-inverse);
   z-index: 1;
 }
 
-.photo-author > span {
-  margin-right: 4px;
-  color: #e9c983;
+.photo-author,
+.card-caption h4 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .card-caption {
-  padding: 18px;
+  padding: 6px 7px 8px;
 }
 
 .card-caption small {
-  font-size: 8px;
-  letter-spacing: 1px;
+  font-size: 10px;
   color: var(--ink-faint);
 }
 
-.card-caption h3 {
-  font-size: 14px;
-  font-weight: 500;
+.card-caption h4 {
+  font-size: 12px;
+  font-weight: 600;
   color: var(--ink-deep);
-  margin: 11px 0 22px;
-}
-
-.card-caption > div {
-  display: flex;
-  justify-content: space-between;
-  font-size: 9px;
-  color: var(--ink-subtle);
+  margin: 0 0 2px;
 }
 
 .media-placeholder {
   height: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-  align-items: center;
-  justify-content: center;
+  display: grid;
+  place-items: center;
   color: var(--gold-deep);
   background: linear-gradient(155deg, var(--theme-light-shade, #efe7d8), var(--theme-deep-shade, #dfd2bc));
 }
 
 .media-placeholder .el-icon {
-  font-size: 50px;
-  color: var(--gold-bright);
-}
-
-.media-placeholder span {
-  font-size: 13px;
+  font-size: 24px;
 }
 
 .empty-category {
-  width: 100%;
+  grid-column: 1 / -1;
+  margin: 0;
   padding: 22px 2px 27px;
   color: var(--ink-muted);
   font-size: 12px;
@@ -1832,15 +1801,6 @@ footer {
     margin: auto;
     padding-top: 60px;
   }
-  .media-wall {
-    gap: 26px;
-  }
-  .memory-card {
-    flex-basis: 320px;
-  }
-  .memory-image {
-    height: 270px;
-  }
 }
 
 @media (max-width: 1100px) {
@@ -2006,15 +1966,6 @@ footer {
     justify-content: center;
     font-size: 10px;
     gap: 5px;
-  }
-  .scroll-controls small {
-    display: none;
-  }
-  .memory-card {
-    flex-basis: 255px;
-  }
-  .memory-image {
-    height: 220px;
   }
   .wall-footer > span:last-child {
     display: none;

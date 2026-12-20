@@ -1,7 +1,7 @@
 <script setup>
 import {Picture, VideoCamera, Headset, Plus, ArrowRight, Search, Close, SwitchButton, Lock, User, FolderOpened, VideoPlay, VideoPause, Brush} from '@element-plus/icons-vue'
 import {useArchive} from './useArchive'
-import { computed, defineAsyncComponent, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { communityScope } from './useCommunityFeed'
 import HomeCoverCarousel from './HomeCoverCarousel.vue'
 import SiteHelp from './SiteHelp.vue'
@@ -22,12 +22,40 @@ const { data, user, page, authMode, admin, year, column, years, query, filter, s
   passwordForm, changePassword, clearPasswordForm, updateMemberAccess,
   columnConfig, registrationColumns, columnChoices, historicColumns, memberArchive, liveUpdate, refreshing, syncView,
   counts, totals, kindCounts, mediaHasMore, loadMore, homeCovers,
-  comment, reply, expanded, adminTab, wall, form, items, selectedTypeLabel, galleryTitle, comments, pending, login, logout,
+  galleryColumns, galleryPage, galleryHasNext, galleryLoading, changeGalleryPage, resizeGallery,
+  comment, reply, expanded, adminTab, form, items, selectedTypeLabel, galleryTitle, comments, pending, login, logout,
   chooseYear, chooseColumn, openMemberArchive, preview, closePreview, removeMedia,
   post, posting, deleteComment, audit, music, muted, musicStatus, toggleMusic, mute, mediaError } = useArchive()
 
 const community = ref(null), moderator = ref(null), previewPlayer = ref(null)
 const themeOpen = ref(false)
+const galleryGrid = ref(null), galleryHeading = ref(null)
+const mediaFilters = [
+  { id: 'image', label: '照片', icon: Picture },
+  { id: 'video', label: '视频', icon: VideoCamera },
+  { id: 'audio', label: '音频', icon: Headset },
+]
+const mediaLabels = { image: '照片', video: '视频', audio: '音频' }
+
+watch(galleryGrid, (grid, _, onCleanup) => {
+  if (!grid) return
+  const measure = () => {
+    const gap = parseFloat(getComputedStyle(grid).columnGap)
+    const minCardWidth = 92
+    if (grid.clientWidth) resizeGallery(Math.floor((grid.clientWidth + gap) / (minCardWidth + gap)))
+  }
+  measure()
+  const observer = new ResizeObserver(measure)
+  observer.observe(grid)
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
+
+async function turnGalleryPage(direction) {
+  if (!await changeGalleryPage(direction)) return
+  await nextTick()
+  galleryHeading.value?.focus({ preventScroll: true })
+  galleryHeading.value?.scrollIntoView({ block: 'start' })
+}
 const featuredYear = computed(() => memberArchive.value?.year ?? years.value[0])
 const communityParams = computed(() => {
   if (page.value === 'years') return { zone: 'home' }
@@ -272,7 +300,57 @@ function cancelPull() {
     <div class="year-grid"><button v-for="y in years" :key="y" @click="chooseYear(y)"><strong>{{y}}</strong><span>级 <i>↗</i></span><small>{{totals[y] || 0}} 份记忆</small></button></div>
    </template>
    <template v-if="page==='columns'"><div class="section-title"><h3>选择一个栏目</h3><el-button text @click="page='years'">← 重新选择年级</el-button></div><div class="column-grid"><button v-for="(c,i) in columnChoices" :key="c" @click="chooseColumn(c)"><span class="column-number">{{String(i+1).padStart(2,'0')}} /</span><h2>{{c==='总'?'年级总览':c}}</h2><p>{{totals[c] || 0}} 份记忆 <span>{{ historicColumns.includes(c) ? "历史归档" : "进入频道" }} ↗</span></p></button></div></template>
-   <template v-if="page==='wall'"><div class="collection-banner"><div><span class="tag">{{year}} 级 · {{column==='总'?'年级总览':column}}</span><h2>青春有声，记忆有影。</h2><p>把转瞬即逝的日常，变成来日方长的珍藏。</p><div class="collection-meta"><span>我们一起，记录了 {{counts}} 个瞬间</span></div></div><div class="banner-art"><span>ON AIR</span><div>1999<span>—</span>{{year}}</div><small>THE VOICES STAY. THE STORIES GO ON.</small></div></div><div class="toolbar"><nav class="filters" aria-label="媒体分类"><button v-for="f in [{id:'image',label:'照片',icon:Picture},{id:'video',label:'视频',icon:VideoCamera},{id:'audio',label:'音频',icon:Headset}]" :key="f.id" :class="{selected:filter===f.id}" :aria-current="filter===f.id?'page':undefined" @click="filter=f.id"><el-icon><component :is="f.icon"/></el-icon>{{f.label}} <span>{{kindCounts[f.id] || 0}}</span></button></nav><el-input v-model="query" placeholder="寻找某个瞬间…" :prefix-icon="Search" clearable class="search"/></div><div class="section-title"><h3>{{galleryTitle}} <span> / {{items.length}} 个瞬间</span></h3><div v-if="items.length" class="scroll-controls"><small>向右滑动，慢慢回忆</small><button aria-label="向左滚动" @click="wall?.scrollBy({left:-340,behavior:'smooth'})">←</button><button aria-label="向右滚动" @click="wall?.scrollBy({left:340,behavior:'smooth'})">→</button></div></div><div ref="wall" class="media-wall"><button v-for="(m,i) in items" :key="m.id" class="memory-card" @click="preview(m)"><div class="memory-image" :class="'tone-'+i"><img v-if="m.url" :src="m.url" :alt="m.title" loading="lazy"><div v-else class="media-placeholder"><el-icon><component :is="m.type==='video'?VideoCamera:m.type==='audio'?Headset:Picture"/></el-icon><span>{{m.type==='video'?'影像故事':m.type==='audio'?'声音记忆':'我的照片'}}</span></div><span class="media-type">{{m.type==='image'?'PHOTO':m.type==='video'?'VIDEO':'AUDIO'}}</span><span class="photo-author"><span>◉</span> {{m.name}}</span></div><div class="card-caption"><small>{{m.date.replaceAll('-',' . ')}}</small><h3>{{m.title}}</h3><div><span>{{year}} 级 · {{m.column==='总'?'年级总览':m.column}}</span><span>↗</span></div></div></button><div v-if="!items.length" class="empty-category">{{query?'没有找到相关'+selectedTypeLabel:'暂无'+selectedTypeLabel}}</div></div><el-button v-if="mediaHasMore" :loading="refreshing" @click="loadMore">加载更多</el-button><div class="wall-footer"><span>✳ 每一个平凡瞬间，都值得被珍藏。</span><span>COLLECT MOMENTS, KEEP MEMORIES.</span></div></template>
+   <template v-if="page === 'wall'">
+    <div class="collection-banner">
+     <div>
+      <span class="tag">{{ year }} 级 · {{ column === '总' ? '年级总览' : column }}</span>
+      <h2>青春有声，记忆有影。</h2>
+      <p>把转瞬即逝的日常，变成来日方长的珍藏。</p>
+      <div class="collection-meta"><span>我们一起，记录了 {{ counts }} 个瞬间</span></div>
+     </div>
+     <div class="banner-art"><span>ON AIR</span><div>1999<span>—</span>{{ year }}</div><small>THE VOICES STAY. THE STORIES GO ON.</small></div>
+    </div>
+    <div class="toolbar">
+     <nav class="filters" aria-label="媒体分类">
+      <button v-for="f in mediaFilters" :key="f.id" type="button" :class="{ selected: filter === f.id }"
+       :aria-current="filter === f.id ? 'page' : undefined" @click="filter = f.id">
+       <el-icon><component :is="f.icon" /></el-icon>{{ f.label }} <span>{{ kindCounts[f.id] || 0 }}</span>
+      </button>
+     </nav>
+     <el-input v-model="query" placeholder="寻找某个瞬间…" aria-label="搜索素材" maxlength="120"
+      :prefix-icon="Search" clearable class="search" />
+    </div>
+    <div class="section-title">
+     <h3 ref="galleryHeading" class="gallery-heading" tabindex="-1">
+      {{ galleryTitle }} <span v-if="items.length"> / 本页 {{ items.length }} 个瞬间</span>
+     </h3>
+    </div>
+    <div ref="galleryGrid" class="media-wall" :style="{ '--gallery-columns': galleryColumns }" :aria-busy="galleryLoading">
+     <button v-for="m in items" :key="m.id" type="button" class="memory-card" @click="preview(m)">
+      <div class="memory-image">
+       <img v-if="m.url" :src="m.url" alt="" loading="lazy">
+       <div v-else class="media-placeholder" aria-hidden="true">
+        <el-icon><component :is="m.type === 'video' ? VideoCamera : m.type === 'audio' ? Headset : Picture" /></el-icon>
+       </div>
+       <span class="media-type">{{ mediaLabels[m.type] }}</span>
+       <span class="photo-author" :title="m.name">{{ m.name }}</span>
+      </div>
+      <div class="card-caption">
+       <h4 :title="m.title">{{ m.title }}</h4>
+       <small>{{ m.date }}</small>
+      </div>
+     </button>
+     <p v-if="!items.length" class="empty-category" role="status">
+      {{ galleryLoading ? '正在加载素材…' : query.trim() ? '没有找到相关' + selectedTypeLabel : '暂无' + selectedTypeLabel }}
+     </p>
+    </div>
+    <nav v-if="galleryPage > 1 || galleryHasNext" class="gallery-pagination" aria-label="素材分页">
+     <el-button :disabled="galleryPage === 1 || galleryLoading" @click="turnGalleryPage(-1)">上一页</el-button>
+     <span role="status">第 {{ galleryPage }} 页</span>
+     <el-button :disabled="!galleryHasNext || galleryLoading" @click="turnGalleryPage(1)">下一页</el-button>
+    </nav>
+    <div class="wall-footer"><span>✳ 每一个平凡瞬间，都值得被珍藏。</span><span>COLLECT MOMENTS, KEEP MEMORIES.</span></div>
+   </template>
    <template v-if="page==='admin'">
      <div class="admin-tabs">
        <el-button :type="adminTab==='users'?'primary':'default'" @click="adminTab='users'">成员审核 · {{pending}} 待处理</el-button>

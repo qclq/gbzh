@@ -17,6 +17,11 @@ export function useArchive() {
   const homeCovers = ref({ version: -1, covers: [] })
   const mediaOffset = ref(0), mediaHasMore = ref(false)
   const mediaPageSize = 60
+  const galleryColumns = ref(2), galleryPage = ref(1)
+  const galleryHasNext = ref(false), galleryLoading = ref(false), galleryItems = ref([])
+  const galleryPageSize = computed(() => galleryColumns.value * 5)
+  const items = computed(() => galleryItems.value.slice(0, galleryPageSize.value))
+  let galleryTarget = 1
   const roster = value => {
     const config = columnConfig.value
     return config ? value >= config.from_year ? config.current : config.legacy : []
@@ -31,12 +36,11 @@ export function useArchive() {
   const columnChoices = computed(() => [...roster(year.value), ...(
     Object.keys(totals.value).filter(name => !roster(year.value).includes(name)))])
   const historicColumns = computed(() => columnChoices.value.filter(name => !roster(year.value).includes(name)))
-  const comment = ref(''), reply = ref(null), expanded = ref({}), adminTab = ref('users'), wall = ref(null)
+  const comment = ref(''), reply = ref(null), expanded = ref({}), adminTab = ref('users')
   const form = ref({ name: '', password: '', year: null, column: '' })
   const rememberAccount = ref(false)
   const passwordOpen = ref(false), passwordBusy = ref(false)
   const passwordForm = ref({ current_password: '', new_password: '' })
-  const items = computed(() => data.value.media.filter(item => item.type === filter.value && item.title.includes(query.value.trim())))
   const selectedTypeLabel = computed(() => ({ image: '照片', video: '视频', audio: '音频' })[filter.value])
   const galleryTitle = computed(() => ({ image: '光影存叙', video: '影像时光', audio: '电波流年' })[filter.value])
   const counts = computed(() => Object.values(kindCounts.value).reduce((sum, value) => sum + value, 0))
@@ -94,6 +98,7 @@ export function useArchive() {
     clearPasswordForm()
     data.value = { users: [], media: [], comments: [] }
     totals.value = {}; kindCounts.value = {}; uploadOpen.value = false; liveUpdate.value = null
+    resetGallery()
     homeCovers.value = { version: -1, covers: [] }
     closePreview(); resetMusic()
   }
@@ -106,28 +111,68 @@ export function useArchive() {
     const result = await api('/home-covers')
     if (session === sessionVersion && result.version > homeCovers.value.version) homeCovers.value = result
   }
-  async function refresh({ append = false, clear = false } = {}) {
+  function resetGallery() {
+    galleryPage.value = galleryTarget = 1
+    galleryHasNext.value = false
+    galleryLoading.value = false
+    galleryItems.value = []
+  }
+
+  async function refreshGallery(request, scope, updateCounts) {
+    const pageSize = galleryPageSize.value
+    const archive = new URLSearchParams({ year: scope.year, column: scope.column })
+    const params = new URLSearchParams(archive)
+    params.set('kind', filter.value)
+    params.set('search', query.value.trim())
+    params.set('limit', pageSize + 1)
+    const readPage = (number) => {
+      params.set('offset', (number - 1) * pageSize)
+      return api(`/media?${params}`)
+    }
+    let number = galleryTarget
+    galleryLoading.value = true
+    try {
+      const [media, types] = await Promise.all([
+        readPage(number),
+        updateCounts ? api(`/media/counts?${archive}`) : null,
+      ])
+      if (request !== pageVersion) return
+      let rows = media
+      if (!rows.length && number > 1) {
+        number = 1
+        rows = await readPage(number)
+        if (request !== pageVersion) return
+      }
+      galleryPage.value = galleryTarget = number
+      galleryHasNext.value = rows.length > pageSize
+      galleryItems.value = rows.slice(0, pageSize)
+      if (types) kindCounts.value = types
+    } catch (error) {
+      if (request === pageVersion) {
+        galleryTarget = galleryPage.value
+        throw error
+      }
+    } finally {
+      if (request === pageVersion) galleryLoading.value = false
+    }
+  }
+
+  async function refresh({ append = false, clear = false, updateCounts = true } = {}) {
     if (!user.value) return
     const request = ++pageVersion
     const scope = { view: page.value, year: year.value, column: column.value, tab: adminTab.value }
     const offset = append ? mediaOffset.value : 0
     const pageQuery = new URLSearchParams({ limit: mediaPageSize + 1, offset })
     const yearQuery = new URLSearchParams({ year: scope.year })
-    const archiveQuery = new URLSearchParams({ ...Object.fromEntries(yearQuery), column: scope.column })
     if (clear) {
       data.value.media = []
       totals.value = {}; kindCounts.value = {}; mediaHasMore.value = false
     }
+    if (scope.view === 'wall') return refreshGallery(request, scope, updateCounts)
     try {
-      let media = null, users = null, sizes = null, types = null
+      let media = null, users = null, sizes = null
       if (scope.view === 'years') [sizes] = await Promise.all([api('/media/counts'), reloadHomeCovers()])
       if (scope.view === 'columns') sizes = await api(`/media/counts?${yearQuery}`)
-      if (scope.view === 'wall') {
-        const params = new URLSearchParams({ ...Object.fromEntries(archiveQuery), ...Object.fromEntries(pageQuery),
-          kind: filter.value, search: query.value.trim() })
-        ;[media, types] = await Promise.all([api(`/media?${params}`),
-          append ? Promise.resolve(null) : api(`/media/counts?${archiveQuery}`)])
-      }
       if (scope.view === 'admin' && scope.tab === 'media') media = await api(`/admin/media?${pageQuery}`)
       if (scope.view === 'admin' && scope.tab === 'users') users = await api('/admin/users')
       if (request !== pageVersion) return
@@ -138,7 +183,6 @@ export function useArchive() {
         data.value.media = append ? [...data.value.media, ...rows] : rows
       }
       if (sizes) totals.value = sizes
-      if (types) kindCounts.value = types
       if (users) data.value.users = users
     } catch (error) {
       if (request === pageVersion) throw error
@@ -253,8 +297,12 @@ export function useArchive() {
     const [view, selectedYear, selectedColumn, tab] = next
     const [previousView, previousYear, previousColumn, previousTab] = previous
     if (view !== previousView || selectedYear !== previousYear || selectedColumn !== previousColumn || tab !== previousTab) {
+      resetGallery()
       void refresh({ clear: true }).catch(fail)
     } else if (view === 'wall') {
+      pageVersion++
+      resetGallery()
+      galleryLoading.value = true
       filterTimer = setTimeout(() => { void refresh().catch(fail) }, 200)
     }
   })
@@ -337,10 +385,35 @@ export function useArchive() {
     catch (error) { fail(error) }
     finally { refreshing.value = false }
   }
+  async function changeGalleryPage(direction) {
+    if (galleryLoading.value || page.value !== 'wall') return false
+    const current = galleryPage.value
+    const next = current + direction
+    if (next < 1 || (direction > 0 && !galleryHasNext.value)) return false
+    galleryTarget = next
+    try {
+      await refresh({ updateCounts: false })
+      return page.value === 'wall' && galleryPage.value !== current
+    } catch (error) {
+      fail(error)
+      return false
+    }
+  }
+  function resizeGallery(columns) {
+    const next = Math.max(1, Math.min(10, columns))
+    if (next === galleryColumns.value) return
+    const firstVisible = (galleryPage.value - 1) * galleryPageSize.value
+    galleryColumns.value = next
+    if (page.value === 'wall') {
+      galleryTarget = Math.floor(firstVisible / galleryPageSize.value) + 1
+      void refresh().catch(fail)
+    }
+  }
   function uploaded(media) {
     if (media && page.value === 'wall' && media.year === year.value && media.column === column.value) {
       filter.value = media.type
       query.value = ''
+      galleryTarget = 1
     }
     void refresh().catch(fail)
   }
@@ -513,7 +586,8 @@ export function useArchive() {
     passwordForm, changePassword, clearPasswordForm, updateMemberAccess,
     columnConfig, registrationColumns, columnChoices, historicColumns, memberArchive, liveUpdate, refreshing, syncView,
     counts, totals, kindCounts, mediaHasMore, loadMore, homeCovers,
-    comment, reply, expanded, adminTab, wall, form, items, selectedTypeLabel, galleryTitle, comments, pending, login, logout,
+    galleryColumns, galleryPage, galleryHasNext, galleryLoading, changeGalleryPage, resizeGallery,
+    comment, reply, expanded, adminTab, form, items, selectedTypeLabel, galleryTitle, comments, pending, login, logout,
     chooseYear, chooseColumn, openMemberArchive, preview, closePreview, removeMedia,
     post, posting, deleteComment, audit, music, muted, musicStatus, toggleMusic, mute, mediaError }
 }
