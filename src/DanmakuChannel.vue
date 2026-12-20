@@ -189,13 +189,13 @@ async function deleteDanmaku(item) {
 </template>
 
 <style scoped>
-.danmaku-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; margin: 0 12px 10px; padding: 12px; border: 1px solid #dfe5d8; border-radius: 8px; background: #f4f6ee; }
-.danmaku-settings label { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px; font-size: 12px; color: #41614e; }
+.danmaku-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; margin: 0 12px 10px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-panel); }
+.danmaku-settings label { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px; font-size: 12px; color: var(--ink-secondary); }
 .danmaku-settings input { grid-column: 1 / -1; width: 100%; margin: 0; accent-color: var(--el-color-primary); }
 .setting-value { font-variant-numeric: tabular-nums; }
 .danmaku-management-list { list-style: none; padding: 0; margin: 0; max-height: 52vh; overflow-y: auto; }
-.danmaku-management-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid #e1e7db; }
-.danmaku-management-list strong { color: #41614e; font-size: 12px; }
+.danmaku-management-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border-subtle); }
+.danmaku-management-list strong { color: var(--gold-deep); font-size: 12px; }
 .danmaku-management-list p { margin: 0; overflow-wrap: anywhere; }
 .danmaku-management-pages { display: flex; justify-content: flex-end; gap: 8px; padding-top: 10px; }
 </style>

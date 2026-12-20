@@ -177,21 +177,21 @@ onBeforeUnmount(releasePreviews)
 </template>
 
 <style scoped>
-.cover-editor { padding: clamp(14px, 3vw, 26px); background: #fffdf7; border: 1px solid #dfe5dc; border-radius: 10px; }
+.cover-editor { padding: clamp(14px, 3vw, 26px); background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 10px; }
 .cover-editor-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .cover-editor-heading h2 { margin-bottom: 8px; }
-.cover-editor-heading p, .cover-empty { color: #586d5d; font-size: 13px; }
+.cover-editor-heading p, .cover-empty { color: var(--ink-muted); font-size: 13px; }
 .cover-editor-actions, .cover-order, .cover-search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .cover-editor-actions :deep(.el-button), .cover-order :deep(.el-button) { margin-left: 0; }
 .cover-editor-actions { margin-bottom: 16px; }
 .cover-editor-list { display: grid; gap: 8px; list-style: none; padding: 0; margin: 0; }
-.cover-editor-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 8px; background: white; border: 1px solid #dfe5dc; border-radius: 8px; }
-.cover-editor-list img { width: 72px; height: 54px; object-fit: contain; background: #eef2e9; border-radius: 4px; }
+.cover-editor-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 8px; background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: 8px; }
+.cover-editor-list img { width: 72px; height: 54px; object-fit: contain; background: var(--bg-panel); border-radius: 4px; }
 .cover-title { flex: 1; min-width: 90px; overflow-wrap: anywhere; }
-.cover-error { color: #992f2f; margin: 12px 0; }
+.cover-error { color: var(--accent-danger); margin: 12px 0; }
 .cover-search { flex-wrap: nowrap; margin-bottom: 14px; }
 .cover-photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; margin-bottom: 14px; max-height: 45vh; overflow: auto; padding: 4px; }
-.cover-photo-grid button { display: grid; align-content: start; gap: 5px; text-align: left; padding: 8px; color: #283e35; background: #f1f4ed; border: 1px solid #dfe5dc; border-radius: 8px; overflow-wrap: anywhere; }
+.cover-photo-grid button { display: grid; align-content: start; gap: 5px; text-align: left; padding: 8px; color: var(--ink-primary); background: var(--bg-panel); border: 1px solid var(--border-subtle); border-radius: 8px; overflow-wrap: anywhere; }
 .cover-photo-grid button:disabled { cursor: default; opacity: .6; }
 .cover-photo-grid img { width: 100%; height: 90px; object-fit: cover; border-radius: 4px; }
 .cover-picker-count { margin-right: 12px; }

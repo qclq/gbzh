@@ -124,16 +124,17 @@ async function submitFeedback() {
 .help-link {
   min-height: 36px;
   padding: 4px 0;
-  color: #41614e;
+  color: var(--ink-secondary);
   font-size: 12px;
   line-height: 1.4;
 }
 .help-link:hover {
+  color: var(--gold-deep);
   text-decoration: underline;
   text-underline-offset: 4px;
 }
 .help-copy {
-  color: #41614e;
+  color: var(--ink-secondary);
   font-size: 14px;
   line-height: 1.8;
   overflow-wrap: anywhere;
@@ -151,10 +152,10 @@ async function submitFeedback() {
   gap: 12px;
 }
 .feedback-actions a {
-  color: #41614e;
+  color: var(--gold-deep);
   font-size: 13px;
 }
 .feedback-error {
-  color: #9c362c;
+  color: var(--accent-danger);
 }
 </style>

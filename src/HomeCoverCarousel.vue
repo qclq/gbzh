@@ -48,12 +48,13 @@ watch([playing, () => props.selection.version], ([active], _, onCleanup) => {
 </template>
 
 <style scoped>
-.cover-carousel { position: absolute; inset: 0 0 0 auto; width: 50%; }
+.cover-carousel { position: absolute; inset: 0 0 0 auto; width: 50%; background: var(--bg-cover-stage); }
 .cover-slide { width: 100%; height: 100%; }
 .cover-slide img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .cover-controls { position: absolute; inset: auto 10px 10px; display: flex; justify-content: center; gap: 6px; align-items: center; cursor: default; }
-.cover-controls button, .cover-controls span { border-radius: 20px; background: #203a31; color: #fff; padding: 4px 10px; font-size: 12px; }
+.cover-controls button, .cover-controls span { border-radius: 20px; background: var(--bg-pill-dark); color: var(--ink-inverse); border: 1px solid rgba(201, 164, 92, 0.35); padding: 4px 10px; font-size: 12px; }
 .cover-controls button { min-width: 28px; min-height: 28px; }
+.cover-controls button:hover { background: var(--gold-primary); }
 @media (max-width: 760px) {
   :global(.year-feature) { flex-direction: column; }
   .cover-carousel { position: relative; inset: auto; width: 100%; height: clamp(200px, 65vw, 320px); }

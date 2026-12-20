@@ -108,22 +108,24 @@ function cancelPull() {
   gap: 14px;
   margin-block: 18px 20px;
   padding: 13px 16px;
-  border: 1px solid #dfe5d8;
+  border: 1px solid var(--border-default);
   border-radius: 9px;
-  background: #eef2e8;
-  color: #315743;
+  background: var(--bg-panel);
+  color: var(--ink-deep);
   text-align: left;
 }
 .member-archive:hover {
-  border-color: #8ca484;
-  background: #e8eedf;
+  border-color: var(--gold-bright);
+  background: var(--gold-soft);
 }
 .member-archive-icon {
   width: 36px;
   height: 36px;
   flex: 0 0 36px;
   border-radius: 7px;
-  background: #dfe8da;
+  background: var(--gold-soft);
+  color: var(--gold-primary);
+  border: 1px solid var(--border-default);
   font-size: 18px;
 }
 .member-archive-copy {
@@ -135,7 +137,7 @@ function cancelPull() {
   overflow-wrap: anywhere;
 }
 .member-archive-copy small {
-  color: #526d5a;
+  color: var(--ink-muted);
   font-size: 12px;
   line-height: 1.5;
 }
