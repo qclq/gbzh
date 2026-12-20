@@ -1,6 +1,7 @@
 import json
 import subprocess
 from pathlib import Path
+from urllib.parse import urlsplit
 import boto3
 import magic
 from botocore.config import Config
@@ -10,13 +11,23 @@ from PIL import Image, UnidentifiedImageError
 
 
 class Storage:
-    def __init__(self, endpoint, access_key, secret_key, bucket):
+    def __init__(self, endpoint, access_key, secret_key, bucket, *, public_endpoint='',
+                 region='us-east-1', addressing_style='path'):
         self.bucket = bucket
-        self.client = boto3.client('s3', endpoint_url=endpoint,
-            aws_access_key_id=access_key, aws_secret_access_key=secret_key,
-            region_name='us-east-1', config=Config(signature_version='s3v4',
-            s3={'addressing_style': 'path'}, connect_timeout=5, read_timeout=30, max_pool_connections=32,
-            retries={'max_attempts': 3}))
+        config = Config(signature_version='s3v4', s3={'addressing_style': addressing_style},
+            connect_timeout=5, read_timeout=30, max_pool_connections=32, retries={'max_attempts': 3})
+
+        def client(url):
+            return boto3.client('s3', endpoint_url=url, aws_access_key_id=access_key,
+                aws_secret_access_key=secret_key, region_name=region, config=config)
+
+        if public_endpoint:
+            address = urlsplit(public_endpoint)
+            if (address.scheme != 'https' or not address.hostname or address.username is not None
+                    or address.query or address.fragment):
+                raise ValueError('MINIO_PUBLIC_ENDPOINT must be a public HTTPS S3 endpoint')
+        self.client = client(endpoint)
+        self.public_client = client(public_endpoint) if public_endpoint else None
 
     def initialize(self):
         try:
@@ -47,6 +58,12 @@ class Storage:
         if byte_range:
             args['Range'] = byte_range
         return self.client.get_object(**args)
+
+    def download_url(self, key, disposition):
+        return self.public_client.generate_presigned_url('get_object', Params={
+            'Bucket': self.bucket, 'Key': key, 'ResponseContentDisposition': disposition,
+            'ResponseCacheControl': 'private, no-store',
+        }, ExpiresIn=900)
 
     def delete(self, key):
         self.client.delete_object(Bucket=self.bucket, Key=key)

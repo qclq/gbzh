@@ -1335,7 +1335,7 @@ footer {
 }
 
 .preview-media > img,
-.preview-media > video {
+.preview-media video {
   max-width: 100%;
   max-height: 75vh;
   object-fit: contain;
@@ -2013,7 +2013,7 @@ footer {
     min-height: 220px;
   }
   .preview-media > img,
-  .preview-media > video {
+  .preview-media video {
     max-height: 35vh;
   }
   .comment-panel {

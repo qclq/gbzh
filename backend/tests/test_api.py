@@ -41,7 +41,7 @@ class FakeStorage:
         return {'Body': BytesIO(data), 'ContentLength': len(data), **headers}
 
     def delete(self, key):
-        self.objects.pop(key)
+        self.objects.pop(key, None)
 
 
 def make_client(tmp_path):

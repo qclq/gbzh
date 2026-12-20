@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal
 from urllib.parse import quote
 
@@ -24,14 +25,14 @@ from fastapi import FastAPI, Depends, HTTPException, Request, Response, UploadFi
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from starlette.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import create_engine, select, delete, text, func
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from .models import User, LoginSession, Media, Comment, CommunityEntry, ContentRevision, Upload, UploadJob, ModerationLog, now, uid
+from .models import User, LoginSession, Media, VideoPlayback, Comment, CommunityEntry, ContentRevision, Upload, UploadJob, ModerationLog, now, uid
 from .security import password_hash, verify_password, token_hash
 from .storage import Storage, inspect_media
 
@@ -41,6 +42,7 @@ from .home_covers import install_home_covers
 from .runtime import Runtime
 from .schema import initialize_database
 from .uploads import CHUNK_SIZE, LIMITS, clean_expired, clear_unfinished_objects, store_completed, validate_upload
+from .video_playback import PROFILES, playback_key
 
 MAX_SIZE = max(LIMITS.values())
 COOKIES = {'member': 'shengying_member', 'admin': 'shengying_admin'}
@@ -94,6 +96,9 @@ class Settings:
         password=os.environ.get('POSTGRES_PASSWORD', ''), host=os.getenv('POSTGRES_HOST', 'postgres'),
         database=os.getenv('POSTGRES_DB', 'shengying')))
     endpoint: str = field(default_factory=lambda: os.getenv('MINIO_ENDPOINT', 'http://minio:9000'))
+    public_storage_endpoint: str = field(default_factory=lambda: os.getenv('MINIO_PUBLIC_ENDPOINT', '').strip())
+    storage_region: str = field(default_factory=lambda: os.getenv('MINIO_REGION', 'us-east-1'))
+    storage_addressing_style: str = field(default_factory=lambda: os.getenv('MINIO_ADDRESSING_STYLE', 'path'))
     access_key: str = field(default_factory=lambda: os.getenv('MINIO_ROOT_USER', ''))
     secret_key: str = field(default_factory=lambda: os.getenv('MINIO_ROOT_PASSWORD', ''))
     bucket: str = field(default_factory=lambda: os.getenv('MINIO_BUCKET', 'shengying'))
@@ -189,14 +194,21 @@ def public_user(user):
     return {**profile, 'columns': columns_for(user.year)}
 
 
-def public_media(media, name):
+def public_media(media, name, playback=None):
+    file_url = f'/api/media/{media.id}/file'
     return {'id': media.id, 'title': media.title, 'filename': media.filename,
         'type': media.type, 'mime': media.mime, 'size': media.size, 'year': media.year,
         'column': media.column, 'owner': media.owner, 'name': name,
         'date': media.created_at.date().isoformat(),
         'url': f'/api/media/{media.id}/thumbnail' if media.thumbnail_key else None,
-        'file_url': f'/api/media/{media.id}/file',
-        'download_url': f'/api/media/{media.id}/file?download=true'}
+        'file_url': file_url, 'download_url': f'{file_url}?download=true',
+        'playback': {quality: f'{file_url}?quality={quality}' for quality in PROFILES}
+        if playback and playback.ready else None}
+
+
+def media_disposition(filename, download=False):
+    disposition = 'attachment' if download else 'inline'
+    return f"{disposition}; filename*=UTF-8''{quote(filename, safe='')}"
 
 
 def create_app(settings=None, engine=None, storage=None):
@@ -205,7 +217,9 @@ def create_app(settings=None, engine=None, storage=None):
         raise ValueError('MEMBER_SESSION_SECONDS must be between 1 and 2592000')
     session_seconds = {'member': settings.member_session_seconds, 'admin': ADMIN_SESSION_SECONDS}
     engine = engine or create_engine(settings.database_url, pool_pre_ping=True, pool_size=8, max_overflow=4, pool_timeout=3, pool_recycle=900)
-    storage = storage or Storage(settings.endpoint, settings.access_key, settings.secret_key, settings.bucket)
+    storage = storage or Storage(settings.endpoint, settings.access_key, settings.secret_key, settings.bucket,
+        public_endpoint=settings.public_storage_endpoint, region=settings.storage_region,
+        addressing_style=settings.storage_addressing_style)
 
     runtime = Runtime(settings.redis_url, settings.redis_password)
 
@@ -603,7 +617,8 @@ def create_app(settings=None, engine=None, storage=None):
                    limit: int | None = None, offset: int = 0, kind: str | None = None,
                    search: str = '', user: User = Depends(current_user), db: Session = Depends(database)):
         runtime.allow('media-read', user.id, 200)
-        query = select(Media, User.name).join(User, User.id == Media.owner).order_by(Media.created_at.desc(), Media.id)
+        query = select(Media, User.name, VideoPlayback).join(User, User.id == Media.owner).outerjoin(
+            VideoPlayback, VideoPlayback.media_id == Media.id).order_by(Media.created_at.desc(), Media.id)
         if limit is not None:
             query = query.limit(min(max(limit, 1), 101)).offset(max(0, offset))
         if year is not None:
@@ -614,7 +629,7 @@ def create_app(settings=None, engine=None, storage=None):
             query = query.where(Media.type == kind)
         if search:
             query = query.where(Media.title.contains(search[:120], autoescape=True))
-        return [public_media(m, name) for m, name in db.execute(query)]
+        return [public_media(media, name, playback) for media, name, playback in db.execute(query)]
 
     @app.get('/api/admin/media')
     def admin_media(limit: int | None = None, offset: int = 0, kind: str | None = None,
@@ -627,9 +642,8 @@ def create_app(settings=None, engine=None, storage=None):
             byte_range = media_range(byte_range, media.size)
         elif byte_range and not re.fullmatch(r'bytes=(?:[0-9]+-[0-9]*|-[0-9]+)', byte_range):
             raise HTTPException(416, '不支持此 Range 请求')
-        disposition = 'attachment' if download else 'inline'
         headers = {'Accept-Ranges': 'bytes', 'X-Accel-Buffering': 'no',
-                   'Content-Disposition': f"{disposition}; filename*=UTF-8''{quote(media.filename, safe='')}"}
+                   'Content-Disposition': media_disposition(media.filename, download)}
         if request.method == 'HEAD':
             return Response(media_type=media.mime, headers={**headers, 'Content-Length': str(media.size)})
         limiter = request.app.state.media_io
@@ -650,10 +664,17 @@ def create_app(settings=None, engine=None, storage=None):
 
     install_home_covers(app, database, current_user, admin_user, storage, runtime, stream_file)
 
-    def media_metadata(media_id, db, thumbnail=False):
+    def media_metadata(media_id, db, thumbnail=False, quality=None):
         media = get_media(db, media_id)
         if thumbnail and not media.thumbnail_key:
             raise HTTPException(404, '没有缩略图')
+        if quality:
+            playback = db.get(VideoPlayback, media_id) if media.type == 'video' else None
+            if playback is None or not playback.ready:
+                raise HTTPException(404, '此清晰度的视频尚未生成')
+            size = playback.size_720 if quality == '720p' else playback.size_360
+            media = SimpleNamespace(filename=f'{Path(media.filename).stem}-{quality}.mp4', mime='video/mp4',
+                                    size=size, object_key=playback_key(media_id, quality))
         # Return loaded metadata and release the connection before any storage I/O.
         db.close()
         return media
@@ -661,8 +682,12 @@ def create_app(settings=None, engine=None, storage=None):
     @app.head('/api/media/{media_id}/file', include_in_schema=False)
     @app.get('/api/media/{media_id}/file')
     async def media_file(media_id: str, request: Request, download: bool = False,
+                         quality: Literal['720p', '360p'] | None = None,
                          user: User = Depends(current_user), db: Session = Depends(database)):
-        media = await run_in_threadpool(media_metadata, media_id, db)
+        media = await run_in_threadpool(media_metadata, media_id, db, quality=None if download else quality)
+        if download and request.method == 'GET' and settings.public_storage_endpoint:
+            url = await run_in_threadpool(storage.download_url, media.object_key, media_disposition(media.filename, True))
+            return RedirectResponse(url, status_code=307)
         return await stream_file(media, media.object_key, request, download)
 
     @app.get('/api/media/{media_id}/thumbnail')
@@ -678,6 +703,10 @@ def create_app(settings=None, engine=None, storage=None):
         if media.owner != user.id and user.role != 'admin':
             raise HTTPException(403, '只能删除自己上传的媒体')
         # Keep metadata if object storage fails, allowing a safe retry.
+        if media.type == 'video':
+            for quality in PROFILES:
+                storage.delete(playback_key(media.id, quality))
+            db.execute(delete(VideoPlayback).where(VideoPlayback.media_id == media.id))
         storage.delete(media.object_key)
         if media.thumbnail_key:
             storage.delete(media.thumbnail_key)

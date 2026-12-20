@@ -58,6 +58,19 @@ class Media(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
+class VideoPlayback(Base):
+    __tablename__ = 'video_playback'
+    media_id: Mapped[str] = mapped_column(ForeignKey('media.id', ondelete='CASCADE'), primary_key=True)
+    size_720: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    size_360: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    retry_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+    @property
+    def ready(self):
+        return self.size_720 is not None and self.size_360 is not None
+
+
 class HomeCoverSettings(Base):
     __tablename__ = 'home_cover_settings'
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

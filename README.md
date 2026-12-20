@@ -14,10 +14,13 @@ Vue 3 和 Element Plus 提供成员影像馆及管理工作台。Nginx 分发静
 
 视频上限为 3 GiB，图片和音频各 1 GiB。浏览器同时上传两个文件，每批最多选择十个文件。24 小时内使用相同文件、标题及归档位置可以续传。文件传输完毕后，独立 worker 处理文件，并在页面显示结果。
 
+升级后，`worker` 会用 FFmpeg 逐个为历史视频和新上传的视频生成 720p、360p 播放版。两档生成后，视频预览默认播放 720p，并提供 360p 切换。生成期间仍可播放原片。worker 的临时目录需要能容纳一份原片及两档输出，后台进度可通过 `docker compose logs -f worker` 查看。
+
 ## 数据与部署
 
 - 保留 `pg_data`、`minio_data` 和 `backend_uploads` 三个命名卷。生产升级前应对 PostgreSQL 和 MinIO 做同一时间点的备份。
 - 默认仅发布 Nginx 端口。正式部署时启用 HTTPS，设置 `COOKIE_SECURE=true`，并让 `ALLOWED_ORIGINS` 匹配实际访问来源。服务器前置代理和 CDN 需要绕过整个 API 路径的 HTTP 缓存。见 [前置代理配置](docs/前置代理配置.md)。
+- 云对象存储直下使用同一个私有桶。保留现有 `MINIO_ENDPOINT`、存储桶及服务端密钥配置，在服务器 `.env` 中增加 `MINIO_PUBLIC_ENDPOINT=https://cn-nb2.rains3.com`（雨云宁波 S3 API 示例）。沿用存储服务实际的 `MINIO_REGION` 和 `MINIO_ADDRESSING_STYLE`，雨云可使用 `path`。`docker compose up -d --build` 后，已登录用户下载原片时会收到 15 分钟有效的 HTTPS 签名链接。未设置公网端点时，原片仍由网站转发。
 - `/healthz` 检查入口，`/api/health` 检查 PostgreSQL 和 MinIO。Redis 状态单独显示在 `docker compose ps` 中。
 - 站内反馈发送至 `1244859104@qq.com`。在 `.env` 中设置支持隐式 TLS 的发信服务器 `FEEDBACK_SMTP_HOST`、端口 `FEEDBACK_SMTP_PORT`（默认 `465`）、发信邮箱 `FEEDBACK_SMTP_USER` 和 SMTP 授权码 `FEEDBACK_SMTP_PASSWORD`，然后运行 `docker compose up -d backend backend_b worker` 使配置生效。发信服务不可用时，表单可把已填写的反馈带入邮件应用。
 - 两个副本和 worker 运行在同一 Compose 主机时共享分片卷。跨主机部署需要在相同路径挂载支持原子重命名的共享文件系统。
