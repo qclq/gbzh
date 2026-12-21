@@ -64,6 +64,7 @@ class VideoPlayback(Base):
     object_prefix: Mapped[str | None] = mapped_column(String(200), nullable=True)
     size_720: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     size_360: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    hls: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     retry_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 

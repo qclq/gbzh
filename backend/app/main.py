@@ -30,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import create_engine, select, delete, text, func
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from .models import User, LoginSession, Media, VideoPlayback, Comment, CommunityEntry, ContentRevision, Upload, UploadJob, ModerationLog, now, uid
 from .security import password_hash, verify_password, token_hash
@@ -42,7 +42,7 @@ from .home_covers import install_home_covers
 from .runtime import Runtime
 from .schema import initialize_database
 from .uploads import CHUNK_SIZE, LIMITS, clean_expired, clear_unfinished_objects, store_completed, validate_upload
-from .video_playback import PROFILES, playback_key
+from .video_playback import HLS_BANDWIDTH, PROFILES, hls_key, playback_key
 
 MAX_SIZE = max(LIMITS.values())
 COOKIES = {'member': 'shengying_member', 'admin': 'shengying_admin'}
@@ -195,7 +195,7 @@ def public_user(user):
     return {**profile, 'columns': columns_for(user.year)}
 
 
-def public_media(media, name, playback=None):
+def public_media(media, name, playback=None, has_hls=False):
     file_url = f'/api/media/{media.id}/file'
     return {'id': media.id, 'title': media.title, 'filename': media.filename,
         'type': media.type, 'mime': media.mime, 'size': media.size, 'year': media.year,
@@ -204,7 +204,8 @@ def public_media(media, name, playback=None):
         'url': f'/api/media/{media.id}/thumbnail' if media.thumbnail_key else None,
         'file_url': file_url, 'download_url': f'{file_url}?download=true',
         'playback': {quality: f'{file_url}?quality={quality}' for quality in PROFILES}
-        if playback and playback.ready else None}
+        if playback and playback.ready else None,
+        'hls_url': f'/api/media/{media.id}/hls/master.m3u8' if has_hls else None}
 
 
 def media_disposition(filename, download=False):
@@ -312,7 +313,7 @@ def create_app(settings=None, engine=None, storage=None):
         response = await call_next(request)
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Referrer-Policy'] = 'same-origin'
-        response.headers['Cache-Control'] = 'private, no-store'
+        response.headers.setdefault('Cache-Control', 'private, no-store')
         response.headers['X-Accel-Expires'] = '0'
         return response
 
@@ -618,7 +619,8 @@ def create_app(settings=None, engine=None, storage=None):
                    limit: int | None = None, offset: int = 0, kind: str | None = None,
                    search: str = '', user: User = Depends(current_user), db: Session = Depends(database)):
         runtime.allow('media-read', user.id, 200)
-        query = select(Media, User.name, VideoPlayback).join(User, User.id == Media.owner).outerjoin(
+        query = select(Media, User.name, VideoPlayback, VideoPlayback.hls.is_not(None)).options(
+            defer(VideoPlayback.hls)).join(User, User.id == Media.owner).outerjoin(
             VideoPlayback, VideoPlayback.media_id == Media.id).order_by(Media.created_at.desc(), Media.id)
         if limit is not None:
             query = query.limit(min(max(limit, 1), 101)).offset(max(0, offset))
@@ -630,20 +632,29 @@ def create_app(settings=None, engine=None, storage=None):
             query = query.where(Media.type == kind)
         if search:
             query = query.where(Media.title.contains(search[:120], autoescape=True))
-        return [public_media(media, name, playback) for media, name, playback in db.execute(query)]
+        return [public_media(*row) for row in db.execute(query)]
 
     @app.get('/api/admin/media')
     def admin_media(limit: int | None = None, offset: int = 0, kind: str | None = None,
                     search: str = '', admin: User = Depends(admin_user), db: Session = Depends(database)):
         return media_list(limit=limit, offset=offset, kind=kind, search=search, user=admin, db=db)
 
-    async def stream_file(media, key, request, download=False, thumbnail=False):
+    async def stream_file(media, key, request, download=False):
+        image = not download and media.mime.startswith('image/')
+        cache_headers = {'Cache-Control': 'private, max-age=300', 'Vary': 'Cookie'} if image else {}
+        if request.method == 'GET':
+            if download:
+                url = await run_in_threadpool(storage.download_url, key, media_disposition(media.filename, True))
+            else:
+                url = await run_in_threadpool(storage.preview_url, key, image=image)
+            if url:
+                return RedirectResponse(url, status_code=307, headers=cache_headers)
         byte_range = request.headers.get('range') if request.method == 'GET' and 'if-range' not in request.headers else None
-        if byte_range and not thumbnail:
+        if byte_range and media.size is not None:
             byte_range = media_range(byte_range, media.size)
         elif byte_range and not re.fullmatch(r'bytes=(?:[0-9]+-[0-9]*|-[0-9]+)', byte_range):
             raise HTTPException(416, '不支持此 Range 请求')
-        headers = {'Accept-Ranges': 'bytes', 'X-Accel-Buffering': 'no',
+        headers = {**cache_headers, 'Accept-Ranges': 'bytes', 'X-Accel-Buffering': 'no',
                    'Content-Disposition': media_disposition(media.filename, download)}
         if request.method == 'HEAD':
             return Response(media_type=media.mime, headers={**headers, 'Content-Length': str(media.size)})
@@ -653,7 +664,7 @@ def create_app(settings=None, engine=None, storage=None):
         except Exception as exc:
             code = getattr(exc, 'response', {}).get('Error', {}).get('Code')
             if code in ('InvalidRange', '416'):
-                headers = {} if thumbnail else {'Content-Range': f'bytes */{media.size}'}
+                headers = {'Content-Range': f'bytes */{media.size}'} if media.size is not None else {}
                 raise HTTPException(416, '请求的范围超出文件大小', headers=headers) from exc
             logger.exception('Media read failed')
             raise HTTPException(503, '文件暂时无法读取，请稍后重试') from exc
@@ -661,7 +672,7 @@ def create_app(settings=None, engine=None, storage=None):
         if obj.get('ContentRange'):
             headers['Content-Range'] = obj['ContentRange']
         return MediaStream(obj['Body'], limiter, status_code=206 if obj.get('ContentRange') else 200,
-            media_type='image/jpeg' if thumbnail else media.mime, headers=headers)
+            media_type=media.mime, headers=headers)
 
     install_home_covers(app, database, current_user, admin_user, storage, runtime, stream_file)
 
@@ -669,6 +680,10 @@ def create_app(settings=None, engine=None, storage=None):
         media = get_media(db, media_id)
         if thumbnail and not media.thumbnail_key:
             raise HTTPException(404, '没有缩略图')
+        if thumbnail:
+            key = media.thumbnail_key
+            media = SimpleNamespace(filename=Path(key).name, mime='image/webp' if key.endswith('.webp') else 'image/jpeg',
+                                    size=None, object_key=key)
         if quality:
             playback = db.get(VideoPlayback, media_id) if media.type == 'video' else None
             if playback is None or not playback.ready:
@@ -686,17 +701,45 @@ def create_app(settings=None, engine=None, storage=None):
                          quality: Literal['720p', '360p'] | None = None,
                          user: User = Depends(current_user), db: Session = Depends(database)):
         media = await run_in_threadpool(media_metadata, media_id, db, quality=None if download else quality)
-        if download and request.method == 'GET':
-            url = await run_in_threadpool(storage.download_url, media.object_key, media_disposition(media.filename, True))
-            if url:
-                return RedirectResponse(url, status_code=307)
         return await stream_file(media, media.object_key, request, download)
 
     @app.get('/api/media/{media_id}/thumbnail')
     async def thumbnail(media_id: str, request: Request, user: User = Depends(current_user),
                         db: Session = Depends(database)):
         media = await run_in_threadpool(media_metadata, media_id, db, True)
-        return await stream_file(media, media.thumbnail_key, request, thumbnail=True)
+        return await stream_file(media, media.object_key, request)
+
+    def hls_variants(media_id, db):
+        variants = db.scalar(select(VideoPlayback.hls).where(VideoPlayback.media_id == media_id))
+        db.close()
+        if not variants:
+            raise HTTPException(404, '自适应播放版尚未生成')
+        return variants
+
+    @app.get('/api/media/{media_id}/hls/master.m3u8')
+    def hls_master(media_id: str, user: User = Depends(current_user), db: Session = Depends(database)):
+        hls_variants(media_id, db)
+        lines = ['#EXTM3U', '#EXT-X-VERSION:4', '#EXT-X-INDEPENDENT-SEGMENTS']
+        for quality, bandwidth in HLS_BANDWIDTH.items():
+            lines.extend((f'#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}', f'{quality}.m3u8'))
+        return Response('\n'.join(lines) + '\n', media_type='application/vnd.apple.mpegurl')
+
+    @app.get('/api/media/{media_id}/hls/{quality}.m3u8')
+    def hls_playlist(media_id: str, quality: Literal['720p', '360p'],
+                     user: User = Depends(current_user), db: Session = Depends(database)):
+        variant = hls_variants(media_id, db)[quality]
+        filename = f'{quality}.ts'
+        url = storage.preview_url(variant['key']) or filename
+        lines = [url if line == filename else line for line in variant['playlist'].splitlines()]
+        return Response('\n'.join(lines) + '\n', media_type='application/vnd.apple.mpegurl')
+
+    @app.get('/api/media/{media_id}/hls/{quality}.ts')
+    async def hls_segments(media_id: str, quality: Literal['720p', '360p'], request: Request,
+                           user: User = Depends(current_user), db: Session = Depends(database)):
+        variants = await run_in_threadpool(hls_variants, media_id, db)
+        variant = variants[quality]
+        media = SimpleNamespace(filename=f'{quality}.ts', mime='video/mp2t', size=variant['size'])
+        return await stream_file(media, variant['key'], request)
 
     def delete_media(media_id, user, db):
         media = db.get(Media, media_id, with_for_update=True)
@@ -714,6 +757,12 @@ def create_app(settings=None, engine=None, storage=None):
                     cloud_key = storage.key_for(playback_key(media.id, quality), 'video')
                     if cloud_key != key:
                         storage.delete(cloud_key)
+                if playback and playback.hls:
+                    storage.delete(playback.hls[quality]['key'])
+                else:
+                    key = hls_key(media.id, quality)
+                    for candidate in {key, storage.key_for(key, 'video')}:
+                        storage.delete(candidate)
             db.execute(delete(VideoPlayback).where(VideoPlayback.media_id == media.id))
         storage.delete(media.object_key)
         if media.thumbnail_key:

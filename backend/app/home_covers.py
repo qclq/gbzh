@@ -83,8 +83,9 @@ def install_home_covers(app, database, current_user, admin_user, storage, runtim
             db.close()
             if row is None:
                 raise HTTPException(404, '封面不存在')
-            media = SimpleNamespace(filename=f'{cover_id}.jpg', mime='image/jpeg', size=row['size'])
-            return media, stored_cover_key(row)
+            key = stored_cover_key(row)
+            media = SimpleNamespace(filename=Path(key).name, mime=row.get('mime', 'image/jpeg'), size=row['size'])
+            return media, key
 
         media, key = await run_in_threadpool(metadata)
         return await stream_file(media, key, request)
@@ -126,6 +127,7 @@ def install_home_covers(app, database, current_user, admin_user, storage, runtim
                             raise HTTPException(422, '所选封面已不存在')
                         rows.append(existing[value])
                         continue
+                    mime, suffix = 'image/jpeg', '.jpg'
                     if kind == 'upload':
                         title = prepare_upload(files[value], destination)
                     else:
@@ -133,13 +135,16 @@ def install_home_covers(app, database, current_user, admin_user, storage, runtim
                         if not media or media.type != 'image' or not media.thumbnail_key:
                             raise HTTPException(422, '所选照片已不存在或无法用作封面')
                         title = media.title
+                        if media.thumbnail_key.endswith('.webp'):
+                            mime, suffix = 'image/webp', '.webp'
                         with closing(storage.get(media.thumbnail_key)['Body']) as body, destination.open('wb') as output:
                             shutil.copyfileobj(body, output)
                     cover_id = uid()
-                    key = storage.key_for(cover_key(cover_id), 'image')
+                    key = storage.key_for(f'home-covers/{cover_id}{suffix}', 'image')
                     created.append(key)
-                    storage.put(key, destination, 'image/jpeg')
-                    rows.append({'id': cover_id, 'title': title, 'size': destination.stat().st_size, 'object_key': key})
+                    storage.put(key, destination, mime)
+                    rows.append({'id': cover_id, 'title': title, 'size': destination.stat().st_size,
+                                 'object_key': key, 'mime': mime})
             version = selection.version + 1
             saved = db.execute(update(HomeCoverSettings).where(
                 HomeCoverSettings.id == 1, HomeCoverSettings.version == selection.version

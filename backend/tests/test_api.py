@@ -34,6 +34,9 @@ class FakeStorage:
     def download_url(self, key, disposition):
         return None
 
+    def preview_url(self, key, *, image=False):
+        return None
+
     def put(self, key, path, mime):
         self.objects[key] = (Path(path).read_bytes(), mime)
 
@@ -301,9 +304,9 @@ def test_home_covers_upload_select_reorder_and_survive_app_restart(tmp_path):
         assert save(0, []).status_code == 409
         assert client.delete(f"/api/admin/media/{media['id']}", headers=HEADERS).status_code == 200
         assert login(client, '封面照片作者').status_code == 200
-        for cover in (first, second):
+        for cover, mime in ((first, 'image/jpeg'), (second, 'image/webp')):
             response = client.get(cover['url'])
-            assert response.status_code == 200 and response.headers['content-type'] == 'image/jpeg'
+            assert response.status_code == 200 and response.headers['content-type'] == mime
             assert Image.open(BytesIO(response.content)).size == (20, 20)
         assert admin_login(client).status_code == 200
         ordered = [{'type': 'cover', 'id': cover['id']} for cover in (second, first)]

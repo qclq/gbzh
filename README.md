@@ -14,13 +14,15 @@ Vue 3 和 Element Plus 提供成员影像馆及管理工作台。Nginx 分发静
 
 视频上限为 3 GiB，图片和音频各 1 GiB。浏览器同时上传两个文件，每批最多选择十个文件。24 小时内使用相同文件、标题及归档位置可以续传。文件传输完毕后，独立 worker 处理文件，并在页面显示结果。
 
-升级后，`worker` 会用 FFmpeg 逐个为历史视频和新上传的视频生成 720p、360p 播放版。两档生成后，视频预览默认播放 720p，并提供 360p 切换。生成期间仍可播放原片。worker 的临时目录需要能容纳一份原片及两档输出，后台进度可通过 `docker compose logs -f worker` 查看。
+升级后，`worker` 会用 FFmpeg 逐个为历史视频和新上传的视频生成 720p、360p 播放版。自动模式从 720p 开始并根据带宽调整，也可手动选择 720p 或 360p。HLS 不可用时会切回 MP4。生成期间仍可使用已有播放版或原片。worker 的临时目录需要能容纳一份原片、两档 MP4 和两档 HLS 文件，后台进度可通过 `docker compose logs -f worker` 查看。
 
 ## 数据与部署
 
 - 保留 `pg_data`、`minio_data` 和 `backend_uploads` 三个命名卷。生产升级前应对 PostgreSQL 和 MinIO 做同一时间点的备份。
 - 默认仅发布 Nginx 端口。正式部署时启用 HTTPS，设置 `COOKIE_SECURE=true`，并让 `ALLOWED_ORIGINS` 匹配实际访问来源。服务器前置代理和 CDN 需要绕过整个 API 路径的 HTTP 缓存。见 [前置代理配置](docs/前置代理配置.md)。
 - 雨云三桶部署沿用服务器 `.env` 的 `S3_ENDPOINT`、`S3_REGION`、`S3_ACCESS_KEY`、`S3_SECRET_KEY` 和 `S3_IMAGE_BUCKET`、`S3_VIDEO_BUCKET`、`S3_AUDIO_BUCKET`。播放版写入视频桶，缩略图和首页封面写入图片桶，历史 MinIO 对象按原路径读取。已登录用户下载雨云原片时会获得 15 分钟有效的 HTTPS 签名链接。公网端点默认使用 HTTPS 的 `S3_ENDPOINT`（宁波示例为 `https://cn-nb2.rains3.com`），内外网端点不同时可设置 `S3_PUBLIC_ENDPOINT`。留在 MinIO 的历史原片仍通过网站下载。仅使用单桶时，可用 `MINIO_PUBLIC_ENDPOINT` 启用该桶的签名下载。
+- 云端预览使用 2 小时有效的对象链接。HLS 播放列表由应用鉴权并为媒体分片签名。视频桶需允许站点来源（如 `https://www.gbzh.work`）发起 `GET`、`HEAD` 和 `Range` 请求，并向浏览器暴露 `Content-Length`、`Content-Range`、`Accept-Ranges`。确认拖动进度时分片响应为 `206`。图片缩略图可在同一浏览器会话缓存 5 分钟，新照片优先生成 WebP 缩略图。
+- 接入 CDN 时保留私有桶和应用鉴权。只有在 CDN 能保留签名所需的请求信息并正确向 S3 回源时，才将 CDN 的 HTTPS 域名配置为 `S3_PUBLIC_ENDPOINT`。应用的 HLS 播放列表和签名跳转不得进入 CDN 共享缓存。先验证私有签名、CORS 和 Range，再启用任何 CDN 缓存策略。
 - `/healthz` 检查入口，`/api/health` 检查 PostgreSQL 和 MinIO。Redis 状态单独显示在 `docker compose ps` 中。
 - 站内反馈发送至 `1244859104@qq.com`。在 `.env` 中设置支持隐式 TLS 的发信服务器 `FEEDBACK_SMTP_HOST`、端口 `FEEDBACK_SMTP_PORT`（默认 `465`）、发信邮箱 `FEEDBACK_SMTP_USER` 和 SMTP 授权码 `FEEDBACK_SMTP_PASSWORD`，然后运行 `docker compose up -d backend backend_b worker` 使配置生效。发信服务不可用时，表单可把已填写的反馈带入邮件应用。
 - 两个副本和 worker 运行在同一 Compose 主机时共享分片卷。跨主机部署需要在相同路径挂载支持原子重命名的共享文件系统。

@@ -9,7 +9,7 @@ import magic
 from botocore.config import Config
 from botocore.exceptions import ClientError
 from fastapi import HTTPException
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 
 RAINYUN_PREFIX = 'rainyun/'
@@ -129,13 +129,25 @@ class Storage:
         return client.get_object(**args)
 
     def download_url(self, key, disposition):
+        return self.signed_read_url(key, 900, {
+            'ResponseContentDisposition': disposition,
+            'ResponseCacheControl': 'private, no-store',
+        })
+
+    def preview_url(self, key, *, image=False):
+        # Keep gallery URLs stable and allow short-lived caching in the viewer's browser.
+        return self.signed_read_url(key, 7200, {
+            'ResponseContentDisposition': 'inline',
+            'ResponseCacheControl': 'private, max-age=300' if image else 'private, no-store',
+        })
+
+    def signed_read_url(self, key, lifetime, response_headers):
         if self.public_client is None or (self.s3 and not key.startswith(RAINYUN_PREFIX)):
             return None
         _, bucket = self.location(key)
         return self.public_client.generate_presigned_url('get_object', Params={
-            'Bucket': bucket, 'Key': key, 'ResponseContentDisposition': disposition,
-            'ResponseCacheControl': 'private, no-store',
-        }, ExpiresIn=900)
+            'Bucket': bucket, 'Key': key, **response_headers,
+        }, ExpiresIn=lifetime)
 
     def delete(self, key):
         client, bucket = self.location(key)
@@ -159,8 +171,11 @@ def inspect_media(path: Path):
                     raise ValueError('unsupported image')
                 picture.verify()
             with Image.open(path) as picture:
+                picture = ImageOps.exif_transpose(picture)
                 picture.thumbnail((1000, 1000))
-                picture.convert('RGB').save(thumb, 'JPEG', quality=85)
+                thumb = path.with_suffix('.webp')
+                picture.convert('RGBA' if 'A' in picture.getbands() or 'transparency' in picture.info else 'RGB').save(
+                    thumb, 'WEBP', quality=80)
             return 'image', detected, thumb
         except (ValueError, OSError, SyntaxError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
             raise HTTPException(415, '图片格式不支持或文件已损坏') from exc

@@ -1,15 +1,20 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 
-const props = defineProps({ src: String, poster: String, title: String, playback: Object })
+const props = defineProps({ src: String, poster: String, title: String, playback: Object, hlsUrl: String })
 const emit = defineEmits(['player'])
 
 const video = ref(null)
 const quality = ref('720p')
-const source = computed(() => props.playback?.[quality.value] ?? props.src)
+const adaptive = ref(props.hlsUrl ? 'loading' : '')
+const source = computed(() => {
+  if (adaptive.value === 'loading' || adaptive.value === 'mse') return undefined
+  if (adaptive.value === 'native' && quality.value === 'auto') return props.hlsUrl
+  return props.playback?.[quality.value] ?? props.src
+})
 const state = ref('')
 
-let noticeTimer, resumeAt = null, retryId = 0
+let hls, noticeTimer, resumeAt = null, retryId = 0, mounted = false
 
 function clearNotice() {
   clearTimeout(noticeTimer)
@@ -30,6 +35,10 @@ function playbackPaused() {
 }
 
 function playbackError() {
+  if (adaptive.value && (hls || quality.value === 'auto')) {
+    useMp4()
+    return
+  }
   clearNotice()
   state.value = 'error'
 }
@@ -40,10 +49,39 @@ function restorePosition() {
   resumeAt = null
 }
 
-async function restart(nextQuality) {
+async function useMp4() {
+  const fallback = quality.value === 'auto' ? '360p' : quality.value
   const player = video.value
+  const shouldPlay = !player.paused && !player.ended
+  resumeAt ??= player.currentTime
+  adaptive.value = ''
+  hls?.destroy()
+  hls = undefined
+  await restart(fallback, shouldPlay)
+}
+
+function setHlsQuality() {
+  if (hls?.levels.length) {
+    // hls.js orders levels by bandwidth, with the 360p profile first.
+    hls.currentLevel = { auto: -1, '360p': 0, '720p': hls.levels.length - 1 }[quality.value]
+  }
+}
+
+async function restart(nextQuality, playAfterChange) {
+  const player = video.value
+  if (nextQuality && hls) {
+    quality.value = nextQuality
+    setHlsQuality()
+    clearNotice()
+    return
+  }
+  if (!nextQuality && hls) {
+    await useMp4()
+    await restart()
+    return
+  }
   const id = ++retryId
-  const shouldPlay = !nextQuality || (!player.paused && !player.ended)
+  const shouldPlay = playAfterChange ?? (!nextQuality || (!player.paused && !player.ended))
   resumeAt ??= player.currentTime
   clearNotice()
   if (nextQuality) {
@@ -67,9 +105,38 @@ async function restart(nextQuality) {
   }
 }
 
-onMounted(() => emit('player', video.value))
+onMounted(async () => {
+  mounted = true
+  const player = video.value
+  emit('player', player)
+  if (!props.hlsUrl) return
+  const Hls = await import('hls.js/light').then(module => module.default, () => null)
+  if (!mounted) return
+  if (Hls?.isSupported()) {
+    adaptive.value = 'mse'
+    quality.value = 'auto'
+    await nextTick()
+    if (!mounted) return
+    hls = new Hls({ maxBufferLength: 12, maxMaxBufferLength: 24 })
+    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      if (quality.value !== 'auto') setHlsQuality()
+    })
+    hls.on(Hls.Events.ERROR, (_, event) => {
+      if (event.fatal) useMp4()
+    })
+    hls.loadSource(props.hlsUrl)
+    hls.attachMedia(player)
+  } else if (player.canPlayType('application/vnd.apple.mpegurl')) {
+    adaptive.value = 'native'
+    quality.value = 'auto'
+  } else {
+    adaptive.value = ''
+  }
+})
 onBeforeUnmount(() => {
+  mounted = false
   retryId++
+  hls?.destroy()
   clearTimeout(noticeTimer)
   emit('player', null)
 })
@@ -81,7 +148,8 @@ onBeforeUnmount(() => {
       @waiting="showBuffering" @playing="clearNotice" @pause="playbackPaused" @ended="clearNotice"
       @error="playbackError" @loadedmetadata="restorePosition" />
     <div v-if="playback || state" class="video-actions">
-      <select v-if="playback" aria-label="播放清晰度" :value="quality" @change="restart($event.target.value)">
+      <select v-if="playback && adaptive !== 'loading'" aria-label="播放清晰度" :value="quality" @change="restart($event.target.value)">
+        <option v-if="adaptive" value="auto">自动</option>
         <option value="720p">720p 高清</option>
         <option value="360p">360p 流畅</option>
       </select>

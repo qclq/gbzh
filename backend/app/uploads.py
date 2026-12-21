@@ -7,6 +7,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from fastapi import HTTPException
+from PIL import Image
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
@@ -55,7 +56,7 @@ def store_completed(db, upload, directory, storage):
         object_key, thumbnail_key = json.loads(staged.read_text(encoding='utf-8'))
     else:
         object_key = f'media/{media_id}'
-        thumbnail_key = f'thumbnails/{media_id}.jpg' if thumb else None
+        thumbnail_key = f'thumbnails/{media_id}{thumb.suffix}' if thumb else None
         # A prior attempt from before the upgrade may already have written to MinIO.
         if not had_merged_file:
             object_key = storage.key_for(object_key, kind)
@@ -66,7 +67,13 @@ def store_completed(db, upload, directory, storage):
         staged_temp.replace(staged)
     storage.put(object_key, merged, mime)
     if thumbnail_key:
-        storage.put(thumbnail_key, thumb, 'image/jpeg')
+        webp = thumbnail_key.endswith('.webp')
+        if not webp and thumb.suffix == '.webp':
+            # Previous workers may already have staged a JPEG key for this upload.
+            with Image.open(thumb) as picture:
+                thumb = thumb.with_suffix('.jpg')
+                picture.convert('RGB').save(thumb, 'JPEG', quality=85)
+        storage.put(thumbnail_key, thumb, 'image/webp' if webp else 'image/jpeg')
     media = Media(id=media_id, title=upload.title, filename=upload.filename,
         object_key=object_key, thumbnail_key=thumbnail_key, mime=mime, type=kind,
         size=upload.size, year=upload.year, column=upload.column, owner=upload.owner)

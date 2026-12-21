@@ -8,6 +8,11 @@ from app.storage import S3Settings, Storage
 from test_api import HEADERS, admin_login, make_client
 
 
+def fake_package(source, playlist, segments):
+    segments.write_bytes(source.read_bytes())
+    return f'#EXTM3U\n#EXTINF:4,\n#EXT-X-BYTERANGE:4@0\n{segments.name}\n#EXT-X-ENDLIST\n'
+
+
 def add_video(client, storage, owner, key='media/original'):
     with Session(client.app.state.engine) as db:
         db.add(Media(id='existing-video', title='视频', filename='原片.mp4', object_key=key,
@@ -25,6 +30,7 @@ def test_backfill_publishes_both_qualities_and_retains_original(tmp_path, monkey
         target.write_bytes(quality.encode())
 
     monkeypatch.setattr(video_playback, 'encode_playback', encode)
+    monkeypatch.setattr(video_playback, 'package_hls', fake_package)
     monkeypatch.setattr(storage, 'key_for', lambda key, kind: f'rainyun/{kind}/{key}')
     with client:
         path = add_video(client, storage, admin_login(client).json()['id'])
@@ -37,19 +43,44 @@ def test_backfill_publishes_both_qualities_and_retains_original(tmp_path, monkey
         assert not video_playback.process_video(engine, storage, runtime)
         assert 'rainyun/video/playback/existing-video/720p.mp4' in storage.objects
         assert 'rainyun/video/playback/existing-video/360p.mp4' in storage.objects
-        urls = client.get('/api/media').json()[0]['playback']
+        media = client.get('/api/media').json()[0]
+        urls = media['playback']
         assert list(urls) == ['720p', '360p']
         for quality, url in urls.items():
             response = client.get(url, headers={'Range': 'bytes=1-2'})
             assert (response.status_code, response.content) == (206, quality[1:3].encode())
             assert response.headers['Content-Range'] == 'bytes 1-2/4'
             assert client.head(url).headers['Content-Length'] == '4'
+        master_url = media['hls_url']
+        base = master_url.rsplit('/', 1)[0]
+        master = client.get(master_url)
+        assert master.status_code == 200
+        assert master.text.index('720p.m3u8') < master.text.index('360p.m3u8')
+        assert client.get(f'{base}/720p.m3u8').text.splitlines()[-2] == '720p.ts'
+        segment = client.get(f'{base}/720p.ts', headers={'Range': 'bytes=1-2'})
+        assert (segment.status_code, segment.content) == (206, b'20')
+
+        signer = Storage('http://internal-s3:9000', 'local-fixture', 'local-secret', 'legacy-bucket',
+            S3Settings('https://example.test', 'rainyun', 'cloud-fixture', 'cloud-secret',
+                       {'image': 'image-bucket', 'video': 'video-bucket', 'audio': 'audio-bucket'}))
+        monkeypatch.setattr(storage, 'preview_url', signer.preview_url)
+        signed = client.get(f'{base}/720p.m3u8').text.splitlines()[-2]
+        address = urlsplit(signed)
+        assert (address.hostname, address.path) == (
+            'example.test', '/video-bucket/rainyun/video/playback/existing-video/hls/720p.ts')
+        assert parse_qs(address.query)['X-Amz-Expires'] == ['7200']
+        redirect = client.get(urls['720p'], follow_redirects=False)
+        assert redirect.status_code == 307
+        assert urlsplit(redirect.headers['location']).path.endswith('/720p.mp4')
         download = client.get(path, params={'download': True, 'quality': '360p'})
         assert download.content == b'original' and download.headers['Content-Disposition'].startswith('attachment;')
         assert client.delete('/api/admin/media/existing-video', headers=HEADERS).status_code == 200
         assert not storage.objects
         with Session(engine) as db:
             assert db.get(VideoPlayback, 'existing-video') is None
+        client.cookies.clear()
+        for route in (master_url, f'{base}/720p.m3u8', f'{base}/720p.ts'):
+            assert client.get(route).status_code == 401
 
 
 def test_failed_conversion_keeps_original_and_retries(tmp_path, monkeypatch):
@@ -62,6 +93,7 @@ def test_failed_conversion_keeps_original_and_retries(tmp_path, monkeypatch):
         put(key, path, mime)
 
     monkeypatch.setattr(video_playback, 'encode_playback', lambda _, path, quality: path.write_text(quality))
+    monkeypatch.setattr(video_playback, 'package_hls', fake_package)
     monkeypatch.setattr(storage, 'put', fail_second_variant)
     with client:
         path = add_video(client, storage, admin_login(client).json()['id'])
@@ -78,6 +110,25 @@ def test_failed_conversion_keeps_original_and_retries(tmp_path, monkeypatch):
         monkeypatch.setattr(storage, 'put', put)
         assert video_playback.process_video(engine, storage, runtime)
         assert client.get(path, params={'quality': '720p'}).content == b'720p'
+
+
+def test_hls_backfill_keeps_preexisting_mp4_versions(tmp_path, monkeypatch):
+    client, storage = make_client(tmp_path)
+    monkeypatch.setattr(video_playback, 'encode_playback', lambda _, path, quality: path.write_text(quality))
+    monkeypatch.setattr(video_playback, 'package_hls', fake_package)
+    with client:
+        path = add_video(client, storage, admin_login(client).json()['id'])
+        engine, runtime = client.app.state.engine, client.app.state.runtime
+        with Session(engine) as db:
+            db.add(VideoPlayback(media_id='existing-video', size_720=6, size_360=6))
+            db.commit()
+        for quality in video_playback.PROFILES:
+            storage.objects[video_playback.playback_key('existing-video', quality)] = (b'legacy', 'video/mp4')
+
+        assert video_playback.process_video(engine, storage, runtime)
+        assert not video_playback.process_video(engine, storage, runtime)
+        assert client.get(path, params={'quality': '720p'}).content == b'legacy'
+        assert client.get('/api/media').json()[0]['hls_url']
 
 
 def test_cloud_download_redirect_is_signed_for_original_and_requires_login(tmp_path, monkeypatch):
