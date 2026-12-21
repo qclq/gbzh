@@ -155,7 +155,7 @@ class Runtime:
             return load()
 
     def broadcast(self, payload):
-        subscribers = self.chat_subscribers if payload['type'] == 'chat' else self.subscribers
+        subscribers = self.chat_subscribers if payload['type'] in ('chat', 'chat-delete') else self.subscribers
         if payload['type'] == 'resync':
             subscribers = self.subscribers | self.chat_subscribers
         for queue in subscribers:

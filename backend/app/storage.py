@@ -107,6 +107,9 @@ class Storage:
         listing = self.chat_client.list_objects_v2(Bucket=CHAT_BUCKET, Prefix='messages/', MaxKeys=count)
         return [row['Key'] for row in listing.get('Contents', [])]
 
+    def delete_chat_message(self, key):
+        self.chat_client.delete_object(Bucket=CHAT_BUCKET, Key=key)
+
     def get_chat_message(self, key):
         body = self.chat_client.get_object(Bucket=CHAT_BUCKET, Key=key)['Body']
         try:

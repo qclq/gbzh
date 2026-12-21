@@ -1,7 +1,9 @@
 <script setup>
 import { nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { api } from './api'
 
-defineProps({ userId: { type: String, required: true } })
+const props = defineProps({ userId: { type: String, required: true }, admin: Boolean })
 
 const messages = ref([])
 const draft = ref('')
@@ -9,16 +11,43 @@ const status = ref('正在连接…')
 const error = ref('')
 const connected = ref(false)
 const sending = ref(false)
+const deleting = ref(null)
+const deletedIds = new Set()
 const log = ref(null)
 let socket, reconnectTimer, closed = false, retry = 1000
 const formatTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
 
-function mergeMessages(incoming) {
+function mergeMessages(incoming, replace = false) {
   const follow = !log.value || log.value.scrollHeight - log.value.scrollTop - log.value.clientHeight < 48
-  const byId = new Map([...messages.value, ...incoming].map(message => [message.id, message]))
-  messages.value = [...byId.values()].sort((a, b) =>
+  const recent = replace ? incoming : [...messages.value, ...incoming]
+  const byId = new Map(recent.map(message => [message.id, message]))
+  messages.value = [...byId.values()].filter(message => !deletedIds.has(message.id)).sort((a, b) =>
     a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)).slice(-50)
   if (follow) void nextTick(() => { if (log.value) log.value.scrollTop = log.value.scrollHeight })
+}
+
+function removeFromChat(id) {
+  // The Redis relay and the local broadcast can deliver events in either order.
+  deletedIds.add(id)
+  if (deletedIds.size > 250) deletedIds.delete(deletedIds.values().next().value)
+  messages.value = messages.value.filter(message => message.id !== id)
+}
+
+async function deleteMessage(message) {
+  if (!props.admin || !message.object_name || deleting.value) return
+  deleting.value = message.id
+  try {
+    const confirmed = await ElMessageBox.confirm('确定删除这条聊天消息？', '删除聊天消息', {
+      type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消',
+    }).then(() => true, () => false)
+    if (!confirmed || closed) return
+    await api(`/admin/chat/messages/${encodeURIComponent(message.object_name)}`, { method: 'DELETE' })
+    removeFromChat(message.id)
+  } catch (error) {
+    if (!closed) ElMessage.error(error.message)
+  } finally {
+    deleting.value = null
+  }
 }
 
 function connect() {
@@ -32,8 +61,9 @@ function connect() {
   }
   socket.onmessage = ({ data }) => {
     const event = JSON.parse(data)
-    if (event.type === 'history') mergeMessages(event.messages)
+    if (event.type === 'history') mergeMessages(event.messages, true)
     if (event.type === 'message') mergeMessages([event.message])
+    if (event.type === 'deleted') removeFromChat(event.id)
     if (event.type === 'error' || event.type === 'send_error') error.value = event.message
     if (event.type === 'sent' || event.type === 'send_error') sending.value = false
     if (event.type === 'sent') draft.value = ''
@@ -87,6 +117,9 @@ onUnmounted(() => {
         <div class="chat-meta">
           <strong>{{ message.name }}</strong>
           <time :datetime="message.created_at">{{ formatTime.format(new Date(message.created_at)) }}</time>
+          <el-button v-if="admin && message.object_name" text type="danger" size="small"
+            aria-label="删除这条聊天消息" :loading="deleting === message.id"
+            :disabled="deleting !== null" @click="deleteMessage(message)">删除</el-button>
         </div>
         <p>{{ message.text }}</p>
       </article>
@@ -128,7 +161,7 @@ onUnmounted(() => {
 }
 .chat-log article { align-self: flex-start; max-width: min(90%, 42rem); }
 .chat-log .own { align-self: flex-end; }
-.chat-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; overflow-wrap: anywhere; }
+.chat-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; overflow-wrap: anywhere; }
 .chat-log article p {
   margin: 4px 0 0;
   padding: 9px 12px;

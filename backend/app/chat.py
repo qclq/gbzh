@@ -3,8 +3,10 @@ import json
 import logging
 import time
 from datetime import datetime, timezone
+from typing import Annotated
 
-from fastapi import HTTPException, WebSocket, WebSocketDisconnect
+from botocore.exceptions import BotoCoreError, ClientError
+from fastapi import Depends, HTTPException, Path, Response, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -13,9 +15,10 @@ from .models import uid
 log = logging.getLogger(__name__)
 HISTORY_SIZE = 50
 HEARTBEAT_SECONDS = 15
+OBJECT_NAME_PATTERN = r'^[0-9]{16}-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$'
 
 
-def install_chat(app, engine, storage, runtime, current_user, client_ip, allowed_origins):
+def install_chat(app, engine, storage, runtime, current_user, admin_user, client_ip, allowed_origins):
     def message_cache(key):
         return runtime.key('chat', key)
 
@@ -25,9 +28,15 @@ def install_chat(app, engine, storage, runtime, current_user, client_ip, allowed
         messages = []
         for key, payload in zip(keys, cached or [None] * len(keys)):
             if payload is None:
-                payload = storage.get_chat_message(key)
+                try:
+                    payload = storage.get_chat_message(key)
+                except ClientError as exc:
+                    # A moderator may delete this object while history is loading.
+                    if exc.response['Error']['Code'] in ('404', 'NoSuchKey', 'NotFound'):
+                        continue
+                    raise
                 runtime.call('set', message_cache(key), payload, ex=600)
-            messages.append(json.loads(payload))
+            messages.append({**json.loads(payload), 'object_name': key.removeprefix('messages/')})
         return list(reversed(messages))
 
     def save_message(author, text):
@@ -37,11 +46,27 @@ def install_chat(app, engine, storage, runtime, current_user, client_ip, allowed
         # S3 lists keys in lexical order. The inverted timestamp puts the latest
         # objects first without a shared file or a Redis-dependent history index.
         reverse_time = 9999999999999999 - time.time_ns() // 1000
-        key = f"messages/{reverse_time:016d}-{message['id']}.json"
+        object_name = f"{reverse_time:016d}-{message['id']}.json"
+        key = f'messages/{object_name}'
         payload = json.dumps(message, ensure_ascii=False)
         storage.put_chat_message(key, payload)
         runtime.call('set', message_cache(key), payload, ex=600)
-        runtime.emit('chat', message)
+        runtime.emit('chat', {**message, 'object_name': object_name})
+
+    @app.delete('/api/admin/chat/messages/{object_name}', status_code=204)
+    def delete_message(object_name: Annotated[str, Path(pattern=OBJECT_NAME_PATTERN)],
+                       admin=Depends(admin_user)):
+        runtime.allow('chat-delete', admin.id, 60)
+        key = f'messages/{object_name}'
+        try:
+            storage.delete_chat_message(key)
+        except (ClientError, BotoCoreError) as exc:
+            log.exception('Could not delete chat message %s', object_name)
+            raise HTTPException(503, '暂时无法删除消息，请稍后重试') from exc
+        runtime.call('delete', message_cache(key))
+        message_id = object_name.split('-', 1)[1].removesuffix('.json')
+        runtime.emit('chat-delete', message_id)
+        return Response(status_code=204)
 
     def identity(socket, expected=None):
         with Session(engine) as db:
@@ -124,6 +149,8 @@ def install_chat(app, engine, storage, runtime, current_user, client_ip, allowed
                     item = event.result()
                     if item['type'] == 'chat':
                         await socket.send_json({'type': 'message', 'message': item['subject']})
+                    elif item['type'] == 'chat-delete':
+                        await socket.send_json({'type': 'deleted', 'id': item['subject']})
                     else:
                         await send_history(socket)
                     event = asyncio.create_task(queue.get())

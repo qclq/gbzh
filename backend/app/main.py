@@ -486,7 +486,7 @@ def create_app(settings=None, engine=None, storage=None):
         return StreamingResponse(stream(), media_type='text/event-stream',
                                  headers={'X-Accel-Buffering': 'no'})
 
-    install_chat(app, engine, storage, runtime, current_user, client_ip,
+    install_chat(app, engine, storage, runtime, current_user, admin_user, client_ip,
                  {origin.strip().rstrip('/') for origin in settings.allowed_origins.split(',') if origin.strip()})
 
     warm_community = install_community(app, database, current_user, admin_user, runtime)

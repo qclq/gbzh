@@ -298,7 +298,7 @@ function cancelPull() {
    </header>
   <div v-if="pull || refreshing" class="refresh-status" role="status">{{ refreshing ? "正在刷新…" : pull >= 72 ? "松开刷新" : "下拉刷新" }}</div>
   <div class="content">
-   <ChatRoom v-if="page === 'chat'" :key="user.id" :user-id="user.id" />
+   <ChatRoom v-if="page === 'chat'" :key="user.id" :user-id="user.id" :admin="admin" />
    <template v-else>
    <component :is="communityParams ? DanmakuChannel : 'div'" :key="activeScope"
      v-bind="communityParams ? { params: communityParams, update: liveUpdate, admin } : {}">

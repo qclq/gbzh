@@ -21,6 +21,19 @@ from app.uploads import clear_unfinished_objects, store_completed
 class FakeStorage:
     def __init__(self):
         self.objects = {}
+        self.chat_objects = {}
+
+    def put_chat_message(self, key, payload):
+        self.chat_objects[key] = payload
+
+    def recent_chat_keys(self, count):
+        return sorted(self.chat_objects)[:count]
+
+    def get_chat_message(self, key):
+        return self.chat_objects[key]
+
+    def delete_chat_message(self, key):
+        self.chat_objects.pop(key, None)
 
     def initialize(self):
         pass
