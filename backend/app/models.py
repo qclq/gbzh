@@ -1,7 +1,7 @@
 """Relational metadata. Media bytes live in the private S3 bucket."""
 from datetime import datetime, timezone
 from uuid import uuid4
-from sqlalchemy import String, Integer, BigInteger, Index, DateTime, ForeignKey, Boolean, Text, CheckConstraint, JSON
+from sqlalchemy import String, Integer, BigInteger, Index, DateTime, ForeignKey, Boolean, Text, CheckConstraint, JSON, false
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -27,6 +27,7 @@ class User(Base):
     login: Mapped[str] = mapped_column(String(80), unique=True)
     name: Mapped[str] = mapped_column(String(80))
     password_hash: Mapped[str] = mapped_column(String(256))
+    must_change_password: Mapped[bool] = mapped_column(Boolean, server_default=false())
     year: Mapped[int] = mapped_column(Integer)
     column: Mapped[str] = mapped_column(String(40))
     status: Mapped[str] = mapped_column(String(12), default='pending')

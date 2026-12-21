@@ -227,10 +227,12 @@ function cancelPull() {
 
 <template>
  <ThemeSettings v-model="themeOpen" />
- <el-dialog v-model="passwordOpen" title="修改密码" width="min(92vw, 420px)"
-    :close-on-click-modal="!passwordBusy" :close-on-press-escape="!passwordBusy"
-    :show-close="!passwordBusy" @closed="clearPasswordForm">
-   <p>密码更新后，所有设备都需要重新登录。</p>
+ <el-dialog v-model="passwordOpen" :title="page === 'password' ? '请修改重置后的密码' : '修改密码'"
+    width="min(92vw, 420px)" :close-on-click-modal="!passwordBusy && page !== 'password'"
+    :close-on-press-escape="!passwordBusy && page !== 'password'"
+    :show-close="!passwordBusy && page !== 'password'" @closed="clearPasswordForm">
+   <p v-if="page === 'password'">管理员已重置你的密码。设置新密码后，请重新登录。</p>
+   <p v-else>密码更新后，所有设备都需要重新登录。</p>
    <el-form label-position="top" :disabled="passwordBusy" @submit.prevent="changePassword">
      <el-form-item label="当前密码">
        <el-input v-model="passwordForm.current_password" type="password" autocomplete="current-password" show-password/>
@@ -239,9 +241,11 @@ function cancelPull() {
        <el-input v-model="passwordForm.new_password" type="password" autocomplete="new-password" show-password maxlength="128"/>
      </el-form-item>
      <el-button type="primary" native-type="submit" :loading="passwordBusy">更新密码</el-button>
+     <el-button v-if="page === 'password'" native-type="button" @click="logout">退出登录</el-button>
    </el-form>
  </el-dialog>
- <div v-if="page==='boot'" class="session-loading">
+ <div v-if="page === 'password'" class="session-loading">请先修改密码</div>
+ <div v-else-if="page==='boot'" class="session-loading">
   <template v-if="connectionError">
    <el-alert :title="connectionError" type="error" :closable="false" />
    <el-button @click="bootstrap()">重新连接</el-button>
@@ -390,7 +394,9 @@ function cancelPull() {
        <el-button :type="adminTab==='community'?'primary':'default'" @click="adminTab='community'">内容管理</el-button>
        <el-button :type="adminTab==='covers'?'primary':'default'" @click="adminTab='covers'">首页封面</el-button>
      </div>
-     <el-table v-if="adminTab==='users'" :data="data.users"><el-table-column prop="name" label="姓名"/><el-table-column prop="year" label="年级"/><el-table-column prop="column" label="栏目"/><el-table-column label="状态"><template #default="{row}"><el-tag :type="row.status==='pass'?'success':row.status==='pending'?'warning':'danger'">{{{pass:'已通过',pending:'待审核',rejected:'登录受限'}[row.status]}}</el-tag></template></el-table-column><el-table-column label="操作" width="205"><template #default="{row}">
+     <el-table v-if="adminTab==='users'" :data="data.users"><el-table-column prop="name" label="姓名"/><el-table-column prop="year" label="年级"/><el-table-column prop="column" label="栏目"/><el-table-column label="状态"><template #default="{row}"><el-tag :type="row.status==='pass'?'success':row.status==='pending'?'warning':'danger'">{{{pass:'已通过',pending:'待审核',rejected:'登录受限'}[row.status]}}</el-tag>
+      <el-tag v-if="row.must_change_password" type="warning">待改密</el-tag>
+    </template></el-table-column><el-table-column label="操作" width="290"><template #default="{row}">
       <template v-if="row.status==='pending'">
         <el-button text type="primary" @click="audit(row,'pass')">通过</el-button>
         <el-button text type="danger" @click="audit(row,'rejected')">拒绝</el-button>
@@ -400,6 +406,7 @@ function cancelPull() {
         <el-button text type="danger" @click="updateMemberAccess(row,'disable')">停用登录</el-button>
       </template>
       <el-button v-else text type="primary" @click="updateMemberAccess(row,'enable')">允许登录</el-button>
+      <el-button text type="danger" @click="updateMemberAccess(row,'reset-password')">重置密码</el-button>
     </template></el-table-column></el-table><el-table v-else-if="adminTab==='media'" :data="data.media"><el-table-column prop="title" label="影像名称"/><el-table-column prop="name" label="上传人"/><el-table-column prop="year" label="年级"/><el-table-column label="操作"><template #default="{row}"><el-button text @click="preview(row)">预览</el-button><el-button text type="danger" @click="removeMedia(row)">删除</el-button></template></el-table-column></el-table>
      <el-button v-if="adminTab==='media' && mediaHasMore" :loading="refreshing" @click="loadMore">加载更多</el-button>
      <AdminCommunity v-if="adminTab==='community'" ref="moderator" :years="years" :column-config="columnConfig" />

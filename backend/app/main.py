@@ -49,6 +49,7 @@ MAX_SIZE = max(LIMITS.values())
 COOKIES = {'member': 'shengying_member', 'admin': 'shengying_admin'}
 MAX_MEMBER_SESSION_SECONDS = 30 * 24 * 60 * 60
 ADMIN_SESSION_SECONDS = 12 * 60 * 60
+MEMBER_RESET_PASSWORD = '123456'
 FEEDBACK_RECIPIENT = '1244859104@qq.com'
 logger = logging.getLogger(__name__)
 
@@ -145,7 +146,7 @@ class ChangePassword(Input):
 
 
 class MemberAccess(Input):
-    action: str = Field(pattern='^(revoke|disable|enable)$')
+    action: Literal['revoke', 'disable', 'enable', 'reset-password']
 
 
 class UploadInput(Input):
@@ -192,7 +193,7 @@ def send_feedback_email(settings, content, category):
 
 
 def public_user(user):
-    profile = {key: getattr(user, key) for key in ('id', 'name', 'year', 'column', 'status', 'role')}
+    profile = {key: getattr(user, key) for key in ('id', 'name', 'year', 'column', 'status', 'role', 'must_change_password')}
     return {**profile, 'columns': columns_for(user.year)}
 
 
@@ -339,11 +340,20 @@ def create_app(settings=None, engine=None, storage=None):
                 LoginSession.expires_at > now(), User.status == 'pass',
                 User.role == ('admin' if scope == 'admin' else 'user')))
 
-    def current_user(request: Request, db: Session = Depends(database)):
+    def authenticated_user(request, db):
         user = session_user(request, db, 'member') or session_user(request, db, 'admin')
         if not user:
             raise HTTPException(401, '请先登录，或登录状态已失效')
         require_session_match(request, user)
+        return user
+
+    def require_updated_password(user):
+        if user is not None and user.must_change_password:
+            raise HTTPException(403, '请先修改重置后的密码')
+
+    def current_user(request: Request, db: Session = Depends(database)):
+        user = authenticated_user(request, db)
+        require_updated_password(user)
         return user
 
     def require_session_match(request, user):
@@ -424,6 +434,7 @@ def create_app(settings=None, engine=None, storage=None):
             raise HTTPException(503, '站内邮件发送尚未配置，可以打开邮件应用发送。')
         user = session_user(request, db, 'member') or session_user(request, db, 'admin')
         require_session_match(request, user)
+        require_updated_password(user)
         username = user.name if user else '访客'
         runtime.allow('feedback-ip', client_ip(request), 5, window=3600)
         runtime.allow('feedback-site', 'all', 40, window=3600)
@@ -560,20 +571,22 @@ def create_app(settings=None, engine=None, storage=None):
 
     @app.post('/api/auth/password')
     def change_password(body: ChangePassword, request: Request, response: Response,
-                        user: User = Depends(current_user), db: Session = Depends(database)):
+                        db: Session = Depends(database)):
+        user = authenticated_user(request, db)
         if user.role != 'user':
             raise HTTPException(403, '管理员密码由部署配置管理')
         runtime.allow('member-password', user.id, 5)
         account = db.scalar(select(User).where(User.id == user.id).with_for_update()
                             .execution_options(populate_existing=True))
         active = session_user(request, db, 'member')
-        if not active or active.id != account.id:
+        if not account or not active or active.id != account.id:
             raise HTTPException(401, '请先登录，或登录状态已失效')
         if not verify_password(body.current_password, account.password_hash):
             raise HTTPException(400, '当前密码不正确')
         if body.new_password == body.current_password:
             raise HTTPException(422, '新密码应与当前密码不同')
         account.password_hash = password_hash(body.new_password)
+        account.must_change_password = False
         db.execute(delete(LoginSession).where(LoginSession.user_id == account.id))
         db.commit()
         clear_cookie(response, COOKIES['member'])
@@ -603,13 +616,15 @@ def create_app(settings=None, engine=None, storage=None):
         user = db.get(User, user_id, with_for_update=True)
         if not user or user.role != 'user':
             raise HTTPException(404, '成员不存在')
-        expected_status = 'rejected' if body.action == 'enable' else 'pass'
-        if user.status != expected_status:
-            raise HTTPException(409, '当前账号状态不支持此操作')
-        if body.action == 'disable':
-            user.status = 'rejected'
-        elif body.action == 'enable':
-            user.status = 'pass'
+        if body.action == 'reset-password':
+            user.password_hash = password_hash(MEMBER_RESET_PASSWORD)
+            user.must_change_password = True
+        else:
+            expected_status = 'rejected' if body.action == 'enable' else 'pass'
+            if user.status != expected_status:
+                raise HTTPException(409, '当前账号状态不支持此操作')
+            if body.action != 'revoke':
+                user.status = 'rejected' if body.action == 'disable' else 'pass'
         db.execute(delete(LoginSession).where(LoginSession.user_id == user.id))
         db.add(ModerationLog(admin_id=admin.id, action=body.action, subject=user.id, scope='member'))
         profile = public_user(user)

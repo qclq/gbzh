@@ -204,7 +204,8 @@ export function useArchive() {
     try {
       const account = await api('/auth/me')
       if (session !== sessionVersion) return
-      if (account.id !== user.value?.id || account.role !== user.value?.role) {
+      if (account.id !== user.value?.id || account.role !== user.value?.role
+          || account.must_change_password !== user.value?.must_change_password) {
         enter(account)
         return
       }
@@ -268,6 +269,11 @@ export function useArchive() {
     if (user.value) resetSession()
     bindSession(account.id)
     user.value = account; admin.value = account.role === 'admin'
+    if (account.must_change_password) {
+      page.value = 'password'
+      passwordOpen.value = true
+      return
+    }
     year.value = account.year; column.value = account.column
     adminTab.value = 'users'; filter.value = 'image'; query.value = ''
     page.value = admin.value ? 'admin' : 'years'
@@ -292,7 +298,7 @@ export function useArchive() {
   }
 
   watch([page, year, column, adminTab, filter, query], (next, previous) => {
-    if (!user.value) return
+    if (!user.value || page.value === 'password') return
     try {
       sessionStorage.setItem(VIEW_KEY, JSON.stringify({
         accountId: user.value.id, role: user.value.role, page: page.value,
@@ -496,6 +502,10 @@ export function useArchive() {
       revoke: { question: '结束该成员在所有设备上的会话？', success: '已撤销所有会话' },
       disable: { question: '停用该成员账号并结束其所有会话？', success: '已停用登录' },
       enable: { question: '允许该成员重新登录？', success: '已恢复登录权限' },
+      'reset-password': {
+        question: '将该成员密码重置为 123456 并结束其所有会话？成员下次登录时必须修改密码。',
+        success: '密码已重置，成员下次登录时须修改密码',
+      },
     }
     try {
       await ElMessageBox.confirm(actions[action].question, member.name, { type: 'warning' })

@@ -10,6 +10,8 @@ def initialize_database(engine, configure):
             connection.execute(text("SELECT pg_advisory_xact_lock(70432601)"))
             connection.execute(text("SET LOCAL lock_timeout = '15s'"))
         Base.metadata.create_all(connection)
+        if not any(column['name'] == 'must_change_password' for column in inspect(connection).get_columns('users')):
+            connection.execute(text('ALTER TABLE users ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT FALSE'))
         if connection.scalar(select(HomeCoverSettings.id).where(HomeCoverSettings.id == 1)) is None:
             connection.execute(insert(HomeCoverSettings).values(id=1, version=0, covers=[]))
         if not any(column['name'] == 'playback_ms' for column in inspect(connection).get_columns('community_entries')):

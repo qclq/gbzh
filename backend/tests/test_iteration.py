@@ -3,12 +3,14 @@ from contextlib import closing
 from datetime import timedelta
 from socket import socket
 
+import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import main
-from app.models import LoginSession
+from app.models import LoginSession, ModerationLog
 from app.security import token_hash
 
 from test_api import HEADERS, admin_login, login, make_client, post, register
@@ -202,3 +204,70 @@ def test_logout_and_administrator_revocation_during_redis_failure(tmp_path):
         assert post(admin, access_url, {'action': 'enable'}).status_code == 200
         assert second.get('/api/auth/me').status_code == 401
         assert login(second, '多设备成员').json()['id'] == user_id
+
+
+def test_admin_password_reset_blocks_member_access_until_password_changes(tmp_path):
+    admin, _ = make_client(tmp_path)
+    with admin, closing(TestClient(admin.app)) as member, closing(TestClient(admin.app)) as other:
+        assert register(admin, '待重置成员').status_code == 201
+        approve(admin)
+        account = login(member, '待重置成员').json()
+        assert account['must_change_password'] is False
+        assert login(other, '待重置成员').status_code == 200
+        reset_path = f"/api/admin/users/{account['id']}/access"
+        action = {'action': 'reset-password'}
+        assert post(member, reset_path, action).status_code == 403
+        admin_id = admin.get('/api/auth/me').json()['id']
+        assert post(admin, f'/api/admin/users/{admin_id}/access', action).status_code == 404
+
+        reset = post(admin, reset_path, action)
+        assert reset.status_code == 200
+        assert reset.json()['must_change_password'] is True
+        with Session(admin.app.state.engine) as db:
+            log = db.scalar(select(ModerationLog).where(ModerationLog.action == 'reset-password'))
+            assert (log.admin_id, log.subject) == (admin_id, account['id'])
+
+        assert member.get('/api/auth/me').status_code == 401
+        assert other.get('/api/media').status_code == 401
+        assert login(member, '待重置成员').status_code == 401
+        assert login(member, '待重置成员', '123456').json()['must_change_password'] is True
+        assert member.get('/api/auth/me').json()['must_change_password'] is True
+        assert member.get('/api/media').status_code == 403
+        assert member.get('/api/events').status_code == 403
+        with pytest.raises(WebSocketDisconnect) as closed:
+            with member.websocket_connect('/api/chat/ws', headers={'Origin': 'http://localhost:8080'}):
+                pytest.fail('A password-reset session was given access to chat')
+        assert closed.value.code == 1008
+        assert post(member, '/api/auth/password', {
+            'current_password': '123456', 'new_password': '123456',
+        }).status_code == 422
+        cookie = member.cookies.get('shengying_member')
+
+    reloaded, _ = make_client(tmp_path)
+    with reloaded:
+        reloaded.cookies.set('shengying_member', cookie, path='/api')
+        assert reloaded.get('/api/auth/me').json()['must_change_password'] is True
+        assert post(reloaded, '/api/auth/password', {
+            'current_password': '123456', 'new_password': 'new-member-pass',
+        }).status_code == 200
+        assert reloaded.get('/api/auth/me', headers={'Cookie': f'shengying_member={cookie}'}).status_code == 401
+        assert login(reloaded, '待重置成员', '123456').status_code == 401
+        assert login(reloaded, '待重置成员', 'new-member-pass').json()['must_change_password'] is False
+        assert reloaded.get('/api/media').status_code == 200
+
+
+def test_password_reset_schema_upgrade_preserves_existing_members(tmp_path):
+    old, _ = make_client(tmp_path)
+    with old:
+        assert register(old, '已有成员').status_code == 201
+        approve(old)
+        member_id = login(old, '已有成员').json()['id']
+    with old.app.state.engine.begin() as db:
+        db.exec_driver_sql('ALTER TABLE users DROP COLUMN must_change_password')
+
+    upgraded, _ = make_client(tmp_path)
+    with upgraded:
+        profile = login(upgraded, '已有成员').json()
+        assert profile['id'] == member_id
+        assert profile['must_change_password'] is False
+        assert upgraded.get('/api/media').status_code == 200
