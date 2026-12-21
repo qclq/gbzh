@@ -1,5 +1,5 @@
 <script setup>
-import {Picture, VideoCamera, Headset, Plus, ArrowRight, Search, Close, SwitchButton, Lock, User, FolderOpened, VideoPlay, VideoPause, Brush} from '@element-plus/icons-vue'
+import {Picture, VideoCamera, Headset, Plus, ArrowRight, Search, Close, SwitchButton, Lock, User, FolderOpened, VideoPlay, VideoPause, Brush, ChatDotRound} from '@element-plus/icons-vue'
 import {useArchive} from './useArchive'
 import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { communityScope } from './useCommunityFeed'
@@ -15,10 +15,11 @@ const CommunityWall = defineAsyncComponent(() => import('./CommunityWall.vue'))
 const DanmakuChannel = defineAsyncComponent(() => import('./DanmakuChannel.vue'))
 const AdminCommunity = defineAsyncComponent(() => import('./AdminCommunity.vue'))
 const AdminHomeCovers = defineAsyncComponent(() => import('./AdminHomeCovers.vue'))
+const ChatRoom = defineAsyncComponent(() => import('./ChatRoom.vue'))
 const UploadDialog = defineAsyncComponent(() => import('./UploadDialog.vue'))
 
 const { data, user, page, authMode, admin, year, column, years, query, filter, selected, mediaUrl,
-  uploadOpen, uploadLimits, uploaded, authBusy, connectionError, bootstrap,
+  uploadOpen, uploadLimits, uploadBatchLimit, uploaded, registered, authBusy, connectionError, bootstrap,
   rememberAccount, updateRememberedAccount, setAuthMode, passwordOpen, passwordBusy,
   passwordForm, changePassword, clearPasswordForm, updateMemberAccess,
   columnConfig, registrationColumns, columnChoices, historicColumns, memberArchive, liveUpdate, refreshing, syncView,
@@ -64,7 +65,7 @@ const communityParams = computed(() => {
   if (page.value === 'wall') return { zone: 'column', year: year.value, column: column.value }
   return null
 })
-const activeScope = computed(() => communityParams.value ? communityScope(communityParams.value) : 'admin')
+const activeScope = computed(() => communityParams.value ? communityScope(communityParams.value) : page.value)
 const mediaParams = computed(() => selected.value ? { zone: 'media', media_id: selected.value.id } : null)
 const pull = ref(0)
 let gesture = null, lastRefresh = 0
@@ -76,7 +77,7 @@ async function refreshPage() {
 
 function pullStart(event) {
   if (event.touches.length !== 1 || selected.value || uploadOpen.value || window.scrollY > 0) return
-  const target = event.target.closest('input, textarea, button, .media-wall, .community, .el-dialog')
+  const target = event.target.closest('input, textarea, button, .media-wall, .community, .chat-room, .el-dialog')
   if (!target) gesture = { x: event.touches[0].clientX, y: event.touches[0].clientY }
 }
 
@@ -100,6 +101,29 @@ function cancelPull() {
 </script>
 
 <style scoped>
+.registered-count {
+  color: var(--ink-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.mobile-navigation {
+  display: none;
+}
+@media (max-width: 760px) {
+  .mobile-navigation {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    padding: 3px 20px;
+    border-bottom: 1px solid var(--border-default);
+  }
+  .mobile-navigation button {
+    min-height: 38px;
+  }
+  .mobile-navigation [aria-current] {
+    font-weight: 700;
+  }
+}
 .remember-account {
   display: flex;
   align-items: center;
@@ -225,10 +249,10 @@ function cancelPull() {
   <p v-else role="status">正在加载声影…</p>
  </div>
  <div v-else-if="page==='login'" class="auth-shell">
-  <div class="auth-story"><div class="brand"><span class="brand-icon">声</span><div>声影<span>播音中心 · 影像纪念馆</span></div></div><div class="auth-copy"><div class="eyebrow">OUR VOICES. OUR STORIES.</div><h1>有些声音，<br>值得被一直记得。</h1><p>从第一次试音，到最后一次说再见。<br>把我们的故事，留在这里。</p><img src="/art/studio.svg" alt="播音室插画"><span class="caption">每一帧，都是青春的回响。 / EST. 1999</span></div></div>
+  <div class="auth-story"><div><div class="brand"><span class="brand-icon">声</span><div>声影<span>播音中心 · 影像纪念馆</span></div></div><p class="registered-count">注册人数 {{ registered ?? '…' }}</p></div><div class="auth-copy"><div class="eyebrow">OUR VOICES. OUR STORIES.</div><h1>有些声音，<br>值得被一直记得。</h1><p>从第一次试音，到最后一次说再见。<br>把我们的故事，留在这里。</p><img src="/art/studio.svg" alt="播音室插画"><span class="caption">每一帧，都是青春的回响。 / EST. 1999</span></div></div>
   <div class="auth-panel">
    <div class="auth-top">
-    播音中心内部成员空间
+    <span>播音中心内部成员空间</span>
     <button type="button" class="text-button theme-trigger" aria-haspopup="dialog" @click="themeOpen = true">
      <el-icon aria-hidden="true"><Brush /></el-icon> 页面主题
     </button>
@@ -252,10 +276,15 @@ function cancelPull() {
   </div>
  </div>
  <div v-else class="app-shell">
-  <aside class="sidebar"><div class="brand"><span class="brand-icon">声</span><div>声影<span>播音中心影像纪念馆</span></div></div><div class="nav-label">我们的记忆 / MEMORIES</div><button class="nav-item" :class="{active:page!=='admin'}" @click="page='years'"><el-icon><FolderOpened/></el-icon> 影像纪念馆 <span>↗</span></button><button v-if="admin" class="nav-item" :class="{active:page==='admin'}" @click="page='admin'"><el-icon><User/></el-icon> 管理工作台 <b>{{pending}}</b></button><div class="side-note"><p>让声音有迹可循，<br>让青春有处安放。</p><div class="line-art" aria-hidden="true"><i v-for="(height,index) in [8,16,11,22,13,27,19,12,24,15,9,18]" :key="index" :style="{height:height+'px'}"></i></div><small>始于 1999，故事仍在继续</small></div><div class="sidebar-bottom"><div class="avatar">{{user.name.slice(-2)}}</div><div><strong>{{user.name}}</strong><small>{{admin?'管理员':'播音中心 · 成员'}}</small></div><button v-if="!admin" class="icon-button" @click="passwordOpen=true" aria-label="修改密码" title="修改密码"><el-icon><Lock/></el-icon></button><button class="icon-button" @click="logout" aria-label="退出登录"><el-icon><SwitchButton/></el-icon></button></div></aside>
+  <aside class="sidebar"><div class="brand"><span class="brand-icon">声</span><div>声影<span>播音中心影像纪念馆</span></div></div><div v-if="registered !== null" class="registered-count">注册人数 {{ registered }}</div><div class="nav-label">我们的记忆 / MEMORIES</div><button class="nav-item" :class="{active:!['admin', 'chat'].includes(page)}" @click="page='years'"><el-icon><FolderOpened/></el-icon> 影像纪念馆 <span>↗</span></button><button class="nav-item" :class="{active:page==='chat'}" @click="page='chat'"><el-icon><ChatDotRound/></el-icon> 聊天室</button><button v-if="admin" class="nav-item" :class="{active:page==='admin'}" @click="page='admin'"><el-icon><User/></el-icon> 管理工作台 <b>{{pending}}</b></button><div class="side-note"><p>让声音有迹可循，<br>让青春有处安放。</p><div class="line-art" aria-hidden="true"><i v-for="(height,index) in [8,16,11,22,13,27,19,12,24,15,9,18]" :key="index" :style="{height:height+'px'}"></i></div><small>始于 1999，故事仍在继续</small></div><div class="sidebar-bottom"><div class="avatar">{{user.name.slice(-2)}}</div><div><strong>{{user.name}}</strong><small>{{admin?'管理员':'播音中心 · 成员'}}</small></div><button v-if="!admin" class="icon-button" @click="passwordOpen=true" aria-label="修改密码" title="修改密码"><el-icon><Lock/></el-icon></button><button class="icon-button" @click="logout" aria-label="退出登录"><el-icon><SwitchButton/></el-icon></button></div></aside>
+  <nav class="mobile-navigation" aria-label="站点导航">
+   <button type="button" class="text-button" :aria-current="!['admin', 'chat'].includes(page) ? 'page' : undefined" @click="page='years'">影像纪念馆</button>
+   <button type="button" class="text-button" :aria-current="page==='chat' ? 'page' : undefined" @click="page='chat'">聊天室</button>
+   <button v-if="admin" type="button" class="text-button" :aria-current="page==='admin' ? 'page' : undefined" @click="page='admin'">管理工作台</button>
+  </nav>
   <main @touchstart.passive="pullStart" @touchmove.passive="pullMove" @touchend.passive="pullEnd" @touchcancel="cancelPull">
    <header>
-    <div class="breadcrumb"><span @click="page='years'">影像纪念馆</span><template v-if="page==='columns'||page==='wall'"> <i>/</i> <span @click="page='columns'">{{year}} 级</span></template><template v-if="page==='wall'"><i>/</i><b>{{column==='总'?'年级总览':column}}</b></template><template v-if="page==='admin'"><i>/</i>管理工作台</template></div>
+    <div class="breadcrumb"><span @click="page='years'">影像纪念馆</span><template v-if="page==='columns'||page==='wall'"> <i>/</i> <span @click="page='columns'">{{year}} 级</span></template><template v-if="page==='wall'"><i>/</i><b>{{column==='总'?'年级总览':column}}</b></template><template v-if="page==='admin'"><i>/</i>管理工作台</template><template v-if="page==='chat'"><i>/</i><b>聊天室</b></template></div>
     <div class="main-header-actions">
      <button type="button" class="text-button theme-trigger" aria-haspopup="dialog" @click="themeOpen = true">
       <el-icon aria-hidden="true"><Brush /></el-icon> 页面主题
@@ -265,9 +294,11 @@ function cancelPull() {
    </header>
   <div v-if="pull || refreshing" class="refresh-status" role="status">{{ refreshing ? "正在刷新…" : pull >= 72 ? "松开刷新" : "下拉刷新" }}</div>
   <div class="content">
+   <ChatRoom v-if="page === 'chat'" :key="user.id" :user-id="user.id" />
+   <template v-else>
    <component :is="communityParams ? DanmakuChannel : 'div'" :key="activeScope"
      v-bind="communityParams ? { params: communityParams, update: liveUpdate, admin } : {}">
-   <section class="page-heading"><div><div class="eyebrow">{{page==='years'?'THE YEARS WE SHARED':page==='columns'?'FIND YOUR FREQUENCY':page==='admin'?'MEMORY KEEPERS':'THE MEMORY COLLECTION'}}</div><h1>{{page==='years'?'每一届，都有自己的回响。':page==='columns'?year+' 级，找到我们的频道。':page==='admin'?'共同记忆，用心守护。':'那年，我们在播音中心。'}}</h1><p>{{page==='years'?'从 1999 到今天，选一个年份，翻开属于你们的青春。':page==='columns'?'选择栏目，重逢熟悉的声音。':page==='admin'?'审核新成员，整理旧时光。':'那些关于热爱、陪伴与成长的瞬间，都在这里。'}}</p></div><el-button v-if="page==='wall'" type="primary" size="large" :icon="Plus" @click="uploadOpen=true">上传我们的回忆</el-button></section>
+   <section class="page-heading"><div><div class="eyebrow">{{page==='years'?'THE YEARS WE SHARED':page==='columns'?'FIND YOUR FREQUENCY':page==='admin'?'MEMORY KEEPERS':'THE MEMORY COLLECTION'}}</div><h1>{{page==='years'?'每一届，都有自己的回响。':page==='columns'?year+' 级，找到我们的频道。':page==='admin'?'共同记忆，用心守护。':'那年，我们在播音中心。'}}</h1><p>{{page==='years'?'选择 2023–2026 级，打开对应的纪念册。':page==='columns'?'选择栏目，重逢熟悉的声音。':page==='admin'?'审核新成员，整理旧时光。':'那些关于热爱、陪伴与成长的瞬间，都在这里。'}}</p></div><el-button v-if="page==='wall'" type="primary" size="large" :icon="Plus" @click="uploadOpen=true">上传我们的回忆</el-button></section>
    </component>
    <button v-if="page === 'years' && memberArchive" type="button" class="member-archive" @click="openMemberArchive">
      <el-icon class="member-archive-icon" aria-hidden="true"><FolderOpened /></el-icon>
@@ -285,7 +316,7 @@ function cancelPull() {
      </ul>
    </section>
    <div :class="{ 'community-layout': communityParams }">
-   <CommunityWall v-if="communityParams" :key="activeScope" ref="community" :params="communityParams" :update="liveUpdate" />
+   <CommunityWall v-if="communityParams" :key="activeScope" ref="community" :params="communityParams" :update="liveUpdate" :admin="admin" />
    <div class="archive-content">
    <template v-if="page === 'years'">
     <div v-if="featuredYear" class="year-feature" @click="chooseYear(featuredYear)">
@@ -297,7 +328,7 @@ function cancelPull() {
      </div>
      <HomeCoverCarousel :selection="homeCovers" />
     </div>
-    <div class="section-title"><h3>时光索引</h3><span>1999 — {{ years[0] }}</span></div>
+    <div class="section-title"><h3>时光索引</h3><span>{{ years.at(-1) }} — {{ years[0] }}</span></div>
     <div class="year-grid"><button v-for="y in years" :key="y" @click="chooseYear(y)"><strong>{{y}}</strong><span>级 <i>↗</i></span><small>{{totals[y] || 0}} 份记忆</small></button></div>
    </template>
    <template v-if="page==='columns'"><div class="section-title"><h3>选择一个栏目</h3><el-button text @click="page='years'">← 重新选择年级</el-button></div><div class="column-grid"><button v-for="(c,i) in columnChoices" :key="c" @click="chooseColumn(c)"><span class="column-number">{{String(i+1).padStart(2,'0')}} /</span><h2>{{c==='总'?'年级总览':c}}</h2><p>{{totals[c] || 0}} 份记忆 <span>{{ historicColumns.includes(c) ? "历史归档" : "进入频道" }} ↗</span></p></button></div></template>
@@ -376,6 +407,7 @@ function cancelPull() {
    </template>
    </div>
    </div>
+   </template>
   </div>
   <footer class="member-footer">
    <span>声影 © {{years[0]}} · 播音中心</span>
@@ -392,7 +424,7 @@ function cancelPull() {
   </div>
  </div>
  <UploadDialog v-if="uploadOpen && user" v-model="uploadOpen" :year="year" :column="column"
-   :limits="uploadLimits" @uploaded="uploaded" />
+   :limits="uploadLimits" :batch-limit="uploadBatchLimit" @uploaded="uploaded" />
  <el-dialog :model-value="!!selected" @close="closePreview" width="min(1050px, 95vw)" class="preview-dialog" :show-close="false"><template v-if="selected"><div class="preview-layout"><DanmakuChannel :key="selected.id" :params="mediaParams" :update="liveUpdate" :admin="admin" :media-type="selected.type" :player="previewPlayer" media>
   <button class="preview-close" @click="closePreview" aria-label="关闭预览"><el-icon><Close/></el-icon></button>
   <img v-if="selected.type==='image'" :src="selected.mime === 'image/gif' ? mediaUrl : selected.url || mediaUrl"

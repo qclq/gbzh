@@ -7,7 +7,7 @@ import 'element-plus/es/components/upload/style/css'
 import { api, uploadMedia } from './api'
 
 const props = defineProps({
-  modelValue: Boolean, year: Number, column: String, limits: Object,
+  modelValue: Boolean, year: Number, column: String, limits: Object, batchLimit: Number,
 })
 const emit = defineEmits(['update:modelValue', 'uploaded'])
 const queue = ref([])
@@ -26,8 +26,8 @@ function selectFile(file) {
     ElMessage.warning(`${raw.name} 的格式或容量不受支持`)
     return
   }
-  if (queue.value.length >= 10) {
-    ElMessage.warning('每批最多选择 10 个文件')
+  if (queue.value.length >= props.batchLimit) {
+    ElMessage.warning({ message: `每批最多选择 ${props.batchLimit} 个文件`, grouping: true })
     return
   }
   queue.value.push({ id: file.uid, file: raw, title: raw.name.slice(0, 120), status: 'ready', percent: 0 })
@@ -109,6 +109,7 @@ async function cancel(row) {
     row.controller.abort()
     return
   }
+  if (row.status === 'waiting') row.status = 'cancelled'
   try {
     await deleteTask(row)
     if (row.status !== 'done') row.status = 'cancelled'
@@ -131,6 +132,7 @@ function close() {
       accept=".jpg,.jpeg,.png,.webp,.gif,.mp4,.webm,.mov,.mp3,.wav,.aac,.m4a">
       <el-icon class="upload-icon"><Plus /></el-icon>
       <h3>拖入文件，或点击多选</h3>
+      <p>可混选照片、视频和音频，每批最多 {{ batchLimit }} 个。上传后按媒体类型自动归档。</p>
       <p>视频最大 3 GB，图片和音频最大 1 GB。</p>
     </el-upload>
     <ul class="upload-queue">

@@ -13,6 +13,7 @@ from sqlalchemy import update
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from .archive import ARCHIVE_YEARS
 from .models import HomeCoverSettings, Media, uid
 from .storage import IMAGE_TYPES
 
@@ -132,7 +133,7 @@ def install_home_covers(app, database, current_user, admin_user, storage, runtim
                         title = prepare_upload(files[value], destination)
                     else:
                         media = db.get(Media, value)
-                        if not media or media.type != 'image' or not media.thumbnail_key:
+                        if not media or media.year not in ARCHIVE_YEARS or media.type != 'image' or not media.thumbnail_key:
                             raise HTTPException(422, '所选照片已不存在或无法用作封面')
                         title = media.title
                         if media.thumbnail_key.endswith('.webp'):

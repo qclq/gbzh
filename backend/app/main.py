@@ -12,7 +12,7 @@ import ssl
 import time
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import timedelta
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from pathlib import Path
@@ -36,12 +36,13 @@ from .models import User, LoginSession, Media, VideoPlayback, Comment, Community
 from .security import password_hash, verify_password, token_hash
 from .storage import S3Settings, Storage, inspect_media
 
-from .archive import LEGACY_COLUMNS, check_archive, column_config, columns_for
+from .archive import ARCHIVE_YEARS, LEGACY_COLUMNS, check_archive, column_config, columns_for
+from .chat import install_chat
 from .community import install_community
 from .home_covers import install_home_covers
 from .runtime import Runtime
 from .schema import initialize_database
-from .uploads import CHUNK_SIZE, LIMITS, clean_expired, clear_unfinished_objects, store_completed, validate_upload
+from .uploads import BATCH_LIMIT, CHUNK_SIZE, LIMITS, clean_expired, clear_unfinished_objects, store_completed, validate_upload
 from .video_playback import HLS_BANDWIDTH, PROFILES, hls_key, playback_key
 
 MAX_SIZE = max(LIMITS.values())
@@ -229,13 +230,18 @@ def create_app(settings=None, engine=None, storage=None):
         with Session(connection) as db:
             # Configured administrator accounts are the source of truth. Rotate changed
             # passwords and revoke their sessions; retire earlier admin logins.
-            accounts = {'gbzh': settings.admin_gbzh_password, 'gbzs': settings.admin_gbzs_password}
+            accounts = {'gbzh': settings.admin_gbzh_password, '郭铖焘_管': settings.admin_gbzs_password}
             if not all(accounts.values()):
                 raise RuntimeError('管理员密码不能为空')
             for login, password in accounts.items():
                 account = db.scalar(select(User).where(User.login == login).with_for_update())
                 if account and account.role != 'admin':
                     raise RuntimeError(f'管理员账号 {login} 已被成员占用')
+                if login == '郭铖焘_管' and account is None:
+                    account = db.scalar(select(User).where(User.login == 'gbzs', User.role == 'admin').with_for_update())
+                    if account:
+                        account.login = login
+                        db.execute(delete(LoginSession).where(LoginSession.user_id == account.id))
                 if account:
                     account.name = login
                     account.status = 'pass'
@@ -243,7 +249,7 @@ def create_app(settings=None, engine=None, storage=None):
                         account.password_hash = password_hash(password)
                         db.execute(delete(LoginSession).where(LoginSession.user_id == account.id))
                 else:
-                    db.add(User(login=login, name=login, year=datetime.now().year,
+                    db.add(User(login=login, name=login, year=ARCHIVE_YEARS[0],
                         column='总', role='admin', status='pass', password_hash=password_hash(password)))
             for retired in db.scalars(select(User).where(User.role == 'admin', User.login.not_in(accounts)).with_for_update()):
                 retired.status = 'rejected'
@@ -357,7 +363,7 @@ def create_app(settings=None, engine=None, storage=None):
 
     def get_media(db, media_id):
         media = db.get(Media, media_id)
-        if not media:
+        if not media or media.year not in ARCHIVE_YEARS:
             raise HTTPException(404, '影像不存在')
         return media
 
@@ -371,7 +377,7 @@ def create_app(settings=None, engine=None, storage=None):
             if getattr(exc.orig, 'sqlstate', None) != '55P03':
                 raise
             raise HTTPException(423, '文件正在处理，请稍后重试') from exc
-        if not upload or upload.owner != user.id:
+        if not upload or upload.owner != user.id or upload.year not in ARCHIVE_YEARS:
             raise HTTPException(404, '上传任务不存在')
         if upload.expires_at < now():
             raise HTTPException(410, '上传任务已过期，请重新上传')
@@ -404,9 +410,13 @@ def create_app(settings=None, engine=None, storage=None):
 
     @app.get('/api/config')
     def config():
-        return {'years': list(range(datetime.now().year, 1998, -1)), 'columns': LEGACY_COLUMNS,
+        return {'years': ARCHIVE_YEARS, 'columns': LEGACY_COLUMNS,
             'column_config': column_config(), 'upload_limits': LIMITS,
-            'max_upload_size': MAX_SIZE, 'chunk_size': CHUNK_SIZE}
+            'max_upload_size': MAX_SIZE, 'chunk_size': CHUNK_SIZE, 'upload_batch_limit': BATCH_LIMIT}
+
+    @app.get('/api/stats')
+    def stats(db: Session = Depends(database)):
+        return {'registered': db.scalar(select(func.count()).select_from(User).where(User.role == 'user'))}
 
     @app.post('/api/feedback', status_code=204)
     def submit_feedback(body: FeedbackInput, request: Request, db: Session = Depends(database)):
@@ -464,6 +474,9 @@ def create_app(settings=None, engine=None, storage=None):
 
         return StreamingResponse(stream(), media_type='text/event-stream',
                                  headers={'X-Accel-Buffering': 'no'})
+
+    install_chat(app, engine, storage, runtime, current_user, client_ip,
+                 {origin.strip().rstrip('/') for origin in settings.allowed_origins.split(',') if origin.strip()})
 
     warm_community = install_community(app, database, current_user, admin_user, runtime)
 
@@ -612,7 +625,7 @@ def create_app(settings=None, engine=None, storage=None):
             query = select(Media.column, func.count()).where(Media.year == year).group_by(Media.column)
         else:
             query = select(Media.type, func.count()).where(Media.year == year, Media.column == column).group_by(Media.type)
-        return dict(db.execute(query).tuples().all())
+        return dict(db.execute(query.where(Media.year.in_(ARCHIVE_YEARS))).tuples().all())
 
     @app.get('/api/media')
     def media_list(year: int | None = None, column: str | None = None,
@@ -621,7 +634,8 @@ def create_app(settings=None, engine=None, storage=None):
         runtime.allow('media-read', user.id, 200)
         query = select(Media, User.name, VideoPlayback, VideoPlayback.hls.is_not(None)).options(
             defer(VideoPlayback.hls)).join(User, User.id == Media.owner).outerjoin(
-            VideoPlayback, VideoPlayback.media_id == Media.id).order_by(Media.created_at.desc(), Media.id)
+            VideoPlayback, VideoPlayback.media_id == Media.id).where(
+            Media.year.in_(ARCHIVE_YEARS)).order_by(Media.created_at.desc(), Media.id)
         if limit is not None:
             query = query.limit(min(max(limit, 1), 101)).offset(max(0, offset))
         if year is not None:
@@ -743,7 +757,7 @@ def create_app(settings=None, engine=None, storage=None):
 
     def delete_media(media_id, user, db):
         media = db.get(Media, media_id, with_for_update=True)
-        if media is None:
+        if media is None or media.year not in ARCHIVE_YEARS:
             raise HTTPException(404, '媒体不存在')
         if media.owner != user.id and user.role != 'admin':
             raise HTTPException(403, '只能删除自己上传的媒体')
@@ -831,7 +845,9 @@ def create_app(settings=None, engine=None, storage=None):
 
     @app.post('/api/uploads', status_code=201)
     def begin_upload(body: UploadInput, user: User = Depends(current_user), db: Session = Depends(database)):
-        runtime.allow('upload-start', user.id, 30)
+        runtime.allow('upload-start', user.id, BATCH_LIMIT * 2)
+        if body.year not in ARCHIVE_YEARS:
+            raise HTTPException(422, '无效的入学年级')
         validate_upload(body.filename, body.size)
         db.execute(select(User.id).where(User.id == user.id).with_for_update())
         # Resume the exact same content and destination, without trusting client ownership.
@@ -852,8 +868,8 @@ def create_app(settings=None, engine=None, storage=None):
             or (user.year == body.year and user.column == body.column))
         count = db.scalar(select(func.count()).select_from(Upload).where(Upload.owner == user.id,
             Upload.completed_media.is_(None), Upload.expires_at > now()))
-        if count >= 10:
-            raise HTTPException(429, '最多同时保留 10 个上传任务，请先完成或取消已有上传')
+        if count >= BATCH_LIMIT:
+            raise HTTPException(429, f'最多同时保留 {BATCH_LIMIT} 个上传任务，请先完成或取消已有上传')
         upload = Upload(**body.model_dump(), owner=user.id, parts=math.ceil(body.size / CHUNK_SIZE),
             expires_at=now() + timedelta(hours=24))
         db.add(upload)

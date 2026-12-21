@@ -1,9 +1,10 @@
 <script setup>
 import { computed, onUnmounted, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from './api'
 import { compareEntries, useCommunityFeed } from './useCommunityFeed'
 
-const props = defineProps({ params: Object, update: Object })
+const props = defineProps({ params: Object, update: Object, admin: Boolean })
 const mobile = window.matchMedia('(max-width: 980px)')
 const opened = ref(!mobile.matches)
 const onViewport = event => { opened.value = !event.matches }
@@ -15,7 +16,7 @@ const nextCursor = ref(null), startCursor = ref(null)
 const scroller = ref(null), visited = ref([]), pages = ref(0)
 const pendingLatest = ref(false), ready = ref(false), loading = ref(false)
 const error = ref(''), appendError = ref(''), postError = ref('')
-const draft = ref({ message: '', farewell: '' }), posting = ref(null)
+const draft = ref({ message: '', farewell: '' }), posting = ref(null), deleting = ref(null)
 const recommendations = position => extras.value.filter(item => item.kind === 'recommendation' && item.position === position)
 const farewells = computed(() => extras.value.filter(item => item.kind === 'farewell'))
 const PAGE_WINDOW = 3
@@ -147,6 +148,29 @@ async function post(kind) {
   }
 }
 
+async function removeMessage(item) {
+  if (!props.admin || deleting.value) return
+  deleting.value = item.id
+  try {
+    const confirmed = await ElMessageBox.confirm('确定删除这条留言？删除后无法恢复。', '删除留言',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }).then(() => true, () => false)
+    if (!confirmed || feed.signal.aborted) return
+    try {
+      await api(`/admin/community/${item.id}`, { method: 'DELETE', signal: feed.signal })
+    } catch (error) {
+      if (error.status !== 404) throw error
+    }
+    await feed.run(() => {
+      messages.value = messages.value.filter(row => row.id !== item.id)
+      featured.value = featured.value.filter(row => row.id !== item.id)
+    })
+  } catch (error) {
+    if (!feed.signal.aborted) ElMessage.error(error.message)
+  } finally {
+    deleting.value = null
+  }
+}
+
 defineExpose({ refresh })
 </script>
 
@@ -175,7 +199,12 @@ defineExpose({ refresh })
         <div ref="scroller" class="community-entries wall-scroll" role="region" aria-label="留言列表"
           tabindex="0" @scroll.passive="onScroll">
           <article v-for="item in messages" :key="item.id" :class="{ 'community-bottom': item.position === 'bottom' }">
-            <strong>{{ item.author }}</strong><p>{{ item.text }}</p>
+            <div class="message-header">
+              <strong>{{ item.author }}</strong>
+              <el-button v-if="admin" text type="danger" :loading="deleting === item.id"
+                :disabled="deleting !== null" @click="removeMessage(item)">删除</el-button>
+            </div>
+            <p>{{ item.text }}</p>
           </article>
           <div class="wall-pagination">
             <p v-if="loading" class="muted" role="status">正在加载留言…</p>
@@ -200,7 +229,12 @@ defineExpose({ refresh })
     <section v-if="featured.length" class="community-section featured-messages">
       <h3>精选留言</h3>
       <article v-for="item in featured" :key="item.id" :class="{ 'community-bottom': item.position === 'bottom' }">
-        <strong>{{ item.author }}</strong><p>{{ item.text }}</p>
+        <div class="message-header">
+          <strong>{{ item.author }}</strong>
+          <el-button v-if="admin" text type="danger" :loading="deleting === item.id"
+            :disabled="deleting !== null" @click="removeMessage(item)">删除</el-button>
+        </div>
+        <p>{{ item.text }}</p>
       </article>
     </section>
     <section v-if="params.zone === 'column'" class="community-section">
@@ -219,3 +253,19 @@ defineExpose({ refresh })
     </section>
   </aside>
 </template>
+
+<style scoped>
+.message-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.message-header strong {
+  overflow-wrap: anywhere;
+}
+.message-header .el-button {
+  margin: 0;
+  padding-inline: 6px;
+}
+</style>

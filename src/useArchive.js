@@ -13,6 +13,7 @@ export function useArchive() {
   const query = ref(''), filter = ref('image'), selected = ref(null), mediaUrl = ref('')
   const uploadOpen = ref(false), authBusy = ref(false), connectionError = ref('')
   const columnConfig = ref(null), uploadLimits = ref({}), liveUpdate = ref(null)
+  const registered = ref(null), uploadBatchLimit = ref(30)
   const totals = ref({}), kindCounts = ref({}), refreshing = ref(false)
   const homeCovers = ref({ version: -1, covers: [] })
   const mediaOffset = ref(0), mediaHasMore = ref(false)
@@ -48,7 +49,7 @@ export function useArchive() {
   const pending = computed(() => data.value.users.filter(u => u.status === 'pending').length)
 
   let sessionVersion = 0, pageVersion = 0, commentsVersion = 0
-  let stream = null, eventTimer = null, filterTimer = null, bootstrapTimer = null
+  let stream = null, eventTimer = null, filterTimer = null, bootstrapTimer = null, statsTimer = null
   const bootstrapController = new AbortController()
   const authChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('shengying-auth') : null
   if (authChannel) authChannel.onmessage = ({ data: active }) => {
@@ -189,6 +190,13 @@ export function useArchive() {
     }
   }
 
+  async function refreshStats() {
+    try {
+      const stats = await api('/stats', { signal: bootstrapController.signal })
+      registered.value = stats.registered
+    } catch { /* Keep the last count while the endpoint is unavailable. */ }
+  }
+
   async function syncView() {
     if (refreshing.value || !user.value) return
     refreshing.value = true
@@ -201,7 +209,7 @@ export function useArchive() {
         return
       }
       user.value = account
-      await Promise.all([refresh(), selected.value ? reloadComments(selected.value.id) : null])
+      await Promise.all([refresh(), refreshStats(), selected.value ? reloadComments(selected.value.id) : null])
     } catch (error) {
       if (session === sessionVersion) fail(error)
     } finally { refreshing.value = false }
@@ -266,8 +274,8 @@ export function useArchive() {
 
     if (view?.page === 'admin' && admin.value) {
       if (['users', 'media', 'community', 'covers'].includes(view.adminTab)) adminTab.value = view.adminTab
-    } else if (view?.page === 'years') {
-      page.value = 'years'
+    } else if (['years', 'chat'].includes(view?.page)) {
+      page.value = view.page
     } else if (['columns', 'wall'].includes(view?.page) && years.value.includes(view.year)) {
       year.value = view.year
       page.value = 'columns'
@@ -320,6 +328,7 @@ export function useArchive() {
         }),
       ])
       years.value = config.years; columnConfig.value = config.column_config; uploadLimits.value = config.upload_limits
+      uploadBatchLimit.value = config.upload_batch_limit
       if (account) enter(account, savedView(account))
       else resetSession()
     } catch (error) {
@@ -332,7 +341,11 @@ export function useArchive() {
       }
     }
   }
-  onMounted(() => void bootstrap())
+  onMounted(() => {
+    void bootstrap()
+    void refreshStats()
+    statsTimer = setInterval(refreshStats, 60_000)
+  })
 
   async function login() {
     if (authBusy.value) return
@@ -346,6 +359,7 @@ export function useArchive() {
         if (!form.value.year) return ElMessage.warning('请选择您所属年纪')
         if (!form.value.column) return ElMessage.warning('请选择栏目')
         await api('/auth/register', { method: 'POST', body: form.value })
+        void refreshStats()
         setAuthMode('login', name)
         ElMessage.success('注册成功，请等待管理员审核')
       } else {
@@ -409,12 +423,7 @@ export function useArchive() {
       void refresh().catch(fail)
     }
   }
-  function uploaded(media) {
-    if (media && page.value === 'wall' && media.year === year.value && media.column === column.value) {
-      filter.value = media.type
-      query.value = ''
-      galleryTarget = 1
-    }
+  function uploaded() {
     void refresh().catch(fail)
   }
   function chooseYear(value) { year.value = value; page.value = 'columns' }
@@ -577,11 +586,12 @@ export function useArchive() {
   onUnmounted(() => {
     bootstrapController.abort()
     clearTimeout(bootstrapTimer)
+    clearInterval(statsTimer)
     authChannel?.close()
     resetSession({ keepView: true })
   })
   return { data, user, page, authMode, admin, year, column, years, query, filter, selected, mediaUrl,
-    uploadOpen, uploadLimits, uploaded, authBusy, connectionError, bootstrap,
+    uploadOpen, uploadLimits, uploadBatchLimit, uploaded, registered, authBusy, connectionError, bootstrap,
     rememberAccount, updateRememberedAccount, setAuthMode, passwordOpen, passwordBusy,
     passwordForm, changePassword, clearPasswordForm, updateMemberAccess,
     columnConfig, registrationColumns, columnChoices, historicColumns, memberArchive, liveUpdate, refreshing, syncView,

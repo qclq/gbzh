@@ -9,7 +9,7 @@ from sqlalchemy import select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from .archive import check_archive
+from .archive import ARCHIVE_YEARS, check_archive
 from .models import CommunityEntry, ContentRevision, Media, ModerationLog
 
 Kind = Literal['message', 'danmaku', 'farewell', 'recommendation']
@@ -76,7 +76,7 @@ def entry_scope(db, body):
         raise HTTPException(422, '该内容类型不支持此展示范围')
     if body.zone == 'media':
         media = db.get(Media, body.media_id, with_for_update=True)
-        if media is None:
+        if media is None or media.year not in ARCHIVE_YEARS:
             raise HTTPException(404, '媒体不存在')
         if body.playback_ms is not None and media.type not in ('video', 'audio'):
             raise HTTPException(422, '只有视频和音频弹幕可以指定播放时间')
@@ -139,7 +139,9 @@ def install_community(app, database, current_user, admin_user, runtime):
         for scope in sorted(scopes):
             runtime.emit('community', entry_id, scope=scope, kinds=sorted(kinds), featured=featured and scope == 'home')
 
-    visible = select(CommunityEntry).where(CommunityEntry.visible.is_(True))
+    archive_entries = select(CommunityEntry).where(
+        CommunityEntry.year.is_(None) | CommunityEntry.year.in_(ARCHIVE_YEARS))
+    visible = archive_entries.where(CommunityEntry.visible.is_(True))
 
     def featured_content(db):
         return [serialize(row) for row in db.scalars(ranked(visible.where(
@@ -174,13 +176,15 @@ def install_community(app, database, current_user, admin_user, runtime):
         if fresh:
             return load()
         revision = db.get(ContentRevision, scope)
-        cache_scope = 'community:v3' if zone == 'media' else 'community:v2'
+        cache_scope = 'community:v4'
         return runtime.cache(f'{cache_scope}:{scope}:{view}', revision.version if revision else 0, load)
 
     def checked_scope(db, zone, year, column, media_id):
         scope = scope_key(zone, year, column, media_id)
-        if zone == 'media' and db.get(Media, media_id) is None:
-            raise HTTPException(404, '媒体不存在')
+        if zone == 'media':
+            media = db.get(Media, media_id)
+            if media is None or media.year not in ARCHIVE_YEARS:
+                raise HTTPException(404, '媒体不存在')
         return scope
 
     @app.get('/api/community')
@@ -250,7 +254,7 @@ def install_community(app, database, current_user, admin_user, runtime):
                      featured: bool | None = None, year: int | None = None, column: str | None = None,
                      offset: int = 0, user=Depends(admin_user), db=Depends(database)):
         filters = {'kind': kind, 'zone': zone, 'featured': featured, 'year': year, 'column': column}
-        query = select(CommunityEntry).filter_by(**{key: value for key, value in filters.items() if value is not None})
+        query = archive_entries.filter_by(**{key: value for key, value in filters.items() if value is not None})
         return [serialize(row) for row in db.scalars(query.order_by(
             CommunityEntry.created_at.desc(), CommunityEntry.id).offset(max(offset, 0)).limit(50))]
 

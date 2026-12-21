@@ -46,6 +46,7 @@ class Runtime:
         self.url = url
         self.loop = None
         self.subscribers = set()
+        self.chat_subscribers = set()
         self.connected = False
         self.cooldown = 0
         self.local_buckets = OrderedDict()
@@ -154,7 +155,10 @@ class Runtime:
             return load()
 
     def broadcast(self, payload):
-        for queue in self.subscribers:
+        subscribers = self.chat_subscribers if payload['type'] == 'chat' else self.subscribers
+        if payload['type'] == 'resync':
+            subscribers = self.subscribers | self.chat_subscribers
+        for queue in subscribers:
             if queue.full():
                 while not queue.empty():
                     queue.get_nowait()

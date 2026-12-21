@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from .models import LoginSession, Media, Upload, UploadJob, now
 from .storage import inspect_media
 
+BATCH_LIMIT = 30
 CHUNK_SIZE = 5 * 1024 * 1024
 LIMITS = {'video': 3 * 1024**3, 'image': 1024**3, 'audio': 1024**3}
 SUFFIXES = {

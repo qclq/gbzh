@@ -60,12 +60,19 @@ def test_cohorts_and_scope_moderation(tmp_path):
     with client:
         registration = {'name': '新人', 'year': 2026, 'password': 'memberpass'}
         config = client.get('/api/config').json()
+        assert config['years'] == [2026, 2025, 2024, 2023]
+        assert config['upload_batch_limit'] == 30
+        assert client.get('/api/stats').json() == {'registered': 0}
+        for year in (2022, 2027):
+            assert post(client, '/api/auth/register',
+                        {**registration, 'year': year, 'column': '读书时间'}).status_code == 422
         assert config['upload_limits'] == {'image': 1024 ** 3, 'audio': 1024 ** 3, 'video': 3 * 1024 ** 3}
         assert post(client, '/api/auth/register', {**registration, 'column': '英语沙龙'}).status_code == 422
         assert post(client, '/api/auth/register', {**registration, 'column': '新闻纵览'}).status_code == 201
+        assert client.get('/api/stats').json() == {'registered': 1}
         approve(client)
         account = login(client, '新人').json()
-        assert account['columns'] == ['新闻纵览', '读书时间', '榜样力量', '中华文脉', '当代青年']
+        assert account['columns'] == ['总', '新闻纵览', '读书时间', '榜样力量', '中华文脉', '当代青年']
         payload = {'kind': 'message', 'zone': 'column', 'year': 2026, 'column': '新闻纵览', 'text': '栏目留言'}
         created = post(client, '/api/community', payload)
         assert created.status_code == 201
@@ -73,11 +80,16 @@ def test_cohorts_and_scope_moderation(tmp_path):
         assert client.get('/api/community', params={'zone': 'column', 'year': 2026, 'column': '榜样力量'}).json()['entries'] == []
         assert client.get('/api/community').json()['entries'] == []
         assert client.put(f'/api/admin/community/{entry_id}', json=payload, headers=HEADERS).status_code == 403
+        assert client.delete(f'/api/admin/community/{entry_id}', headers=HEADERS).status_code == 403
+        assert client.get('/api/community', params={'zone': 'column', 'year': 2026,
+                                                   'column': '新闻纵览'}).json()['entries'][0]['id'] == entry_id
         assert admin_login(client).status_code == 200
         assert client.put(f'/api/admin/community/{entry_id}', json={**payload, 'featured': True}, headers=HEADERS).status_code == 200
         assert client.get('/api/community').json()['featured'][0]['text'] == '栏目留言'
         assert client.delete(f'/api/admin/community/{entry_id}', headers=HEADERS).status_code == 200
         assert client.get('/api/community').json()['featured'] == []
+        assert client.get('/api/community/changes', params={'zone': 'column', 'year': 2026,
+                          'column': '新闻纵览', 'id': entry_id}).json()['entries'] == []
 
 
 def test_member_cookie_survives_application_restart_until_fixed_expiry(tmp_path, monkeypatch):

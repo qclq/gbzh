@@ -13,6 +13,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 
 RAINYUN_PREFIX = 'rainyun/'
+CHAT_BUCKET = 'gbzh-chat'
 
 
 @dataclass
@@ -35,7 +36,7 @@ class S3Settings:
         if missing:
             raise ValueError('Incomplete S3 configuration: ' + ', '.join(missing))
         buckets = {kind: values[name] for kind, name in bucket_names.items()}
-        if len(set(buckets.values())) != len(buckets):
+        if len(set(buckets.values())) != len(buckets) or CHAT_BUCKET in buckets.values():
             raise ValueError('Configure a different S3 bucket for each media type')
         return cls(values['S3_ENDPOINT'], os.getenv('S3_REGION', '').strip() or 'rainyun',
                    values['S3_ACCESS_KEY'], values['S3_SECRET_KEY'], buckets,
@@ -94,17 +95,40 @@ class Storage:
             for bucket in self.s3.buckets.values():
                 self.cloud_client.head_bucket(Bucket=bucket)
 
-    def initialize(self):
+    @property
+    def chat_client(self):
+        return self.cloud_client if self.s3 else self.client
+
+    def put_chat_message(self, key, payload):
+        self.chat_client.put_object(Bucket=CHAT_BUCKET, Key=key,
+                                    Body=payload.encode('utf-8'), ContentType='application/json')
+
+    def recent_chat_keys(self, count):
+        listing = self.chat_client.list_objects_v2(Bucket=CHAT_BUCKET, Prefix='messages/', MaxKeys=count)
+        return [row['Key'] for row in listing.get('Contents', [])]
+
+    def get_chat_message(self, key):
+        body = self.chat_client.get_object(Bucket=CHAT_BUCKET, Key=key)['Body']
         try:
-            self.client.head_bucket(Bucket=self.bucket)
+            return body.read().decode('utf-8')
+        finally:
+            body.close()
+
+    def ensure_local_bucket(self, bucket):
+        try:
+            self.client.head_bucket(Bucket=bucket)
         except ClientError as exc:
             if exc.response['Error']['Code'] not in ('404', 'NoSuchBucket'):
                 raise
             try:
-                self.client.create_bucket(Bucket=self.bucket)
+                self.client.create_bucket(Bucket=bucket)
             except ClientError as create_exc:
                 if create_exc.response['Error']['Code'] != 'BucketAlreadyOwnedByYou':
                     raise
+    def initialize(self):
+        self.ensure_local_bucket(self.bucket)
+        if not self.s3 and self.bucket != CHAT_BUCKET:
+            self.ensure_local_bucket(CHAT_BUCKET)
         # A dedicated, private application bucket; never expose direct anonymous reads.
         try:
             self.client.delete_bucket_policy(Bucket=self.bucket)
