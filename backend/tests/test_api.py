@@ -1,5 +1,6 @@
 import hashlib
 import json
+from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,8 +13,8 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from app.main import create_app, Settings
-from app.models import Base, User
-from app.security import password_hash
+from app.models import Base, LoginSession, User, now
+from app.security import password_hash, token_hash
 from app.storage import S3Settings, Storage
 from app.uploads import clear_unfinished_objects, store_completed
 
@@ -215,7 +216,7 @@ def test_registration_audit_permissions_and_logout(tmp_path):
         assert client.get('/api/admin/users').status_code == 403
         assert post(client, '/api/admin/login', {'name': 'gbzh', 'password': 'wrong'}).status_code == 401
         assert admin_login(client).status_code == 200
-        assert admin_login(client, '郭铖焘_管', 'secret-two').status_code == 200
+        assert admin_login(client, '焘焘', 'secret-two').status_code == 200
         user = client.get('/api/admin/users').json()[0]
         assert user['status'] == 'pending'
         assert client.patch(f"/api/admin/users/{user['id']}", json={'status': 'pass'}, headers=HEADERS).status_code == 200
@@ -363,24 +364,29 @@ def test_upload_integrity_and_invalid_media(tmp_path):
         assert client.get('/api/media').json() == []
 
 
-def test_existing_legacy_admin_is_retired(tmp_path):
+@pytest.mark.parametrize('previous_login', ['郭铖焘_管', 'gbzs'])
+def test_renamed_admin_preserves_identity_and_revokes_sessions(tmp_path, previous_login):
     engine = create_engine(f'sqlite:///{tmp_path / "migration.db"}', connect_args={'check_same_thread': False})
     Base.metadata.create_all(engine)
     with Session(engine) as db:
         db.add(User(login='gbzh123', name='旧管理员', year=2024, column='总', role='admin',
                     status='pass', password_hash=password_hash('legacy-test-password')))
-        db.add(User(id='renamed-admin', login='gbzs', name='gbzs', year=2024, column='总', role='admin',
+        db.add(User(id='renamed-admin', login=previous_login, name=previous_login, year=2024, column='总', role='admin',
                     status='pass', password_hash=password_hash('legacy-test-password')))
+        db.flush()
+        db.add(LoginSession(token_hash=token_hash('legacy-admin-token'), user_id='renamed-admin', scope='admin',
+                            expires_at=now() + timedelta(hours=1)))
         db.commit()
     settings = Settings(database_url=f'sqlite:///{tmp_path / "migration.db"}', upload_dir=tmp_path / 'uploads',
                         admin_gbzh_password='secret-admin', admin_gbzs_password='secret-two')
     with TestClient(create_app(settings, engine, FakeStorage())) as client:
         assert admin_login(client).status_code == 200
-        assert admin_login(client, '郭铖焘_管', 'secret-two').status_code == 200
-        assert admin_login(client, 'gbzs', 'legacy-test-password').status_code == 401
-        renamed = admin_login(client, '郭铖焘_管', 'secret-two').json()
-        assert (renamed['id'], renamed['name']) == ('renamed-admin', '郭铖焘_管')
+        assert client.get('/api/auth/me', headers={'Cookie': 'shengying_admin=legacy-admin-token'}).status_code == 401
+        assert admin_login(client, previous_login, 'legacy-test-password').status_code == 401
+        assert admin_login(client, '焘焘', 'legacy-test-password').status_code == 401
+        renamed = admin_login(client, '焘焘', 'secret-two').json()
+        assert (renamed['id'], renamed['name']) == ('renamed-admin', '焘焘')
         assert admin_login(client, 'gbzh123', 'legacy-test-password').status_code == 403
     with Session(engine) as db:
         active = db.scalars(select(User).where(User.role == 'admin', User.status == 'pass')).all()
-        assert {u.login for u in active} == {'gbzh', '郭铖焘_管'}
+        assert {u.login for u in active} == {'gbzh', '焘焘'}

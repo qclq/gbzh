@@ -231,18 +231,22 @@ def create_app(settings=None, engine=None, storage=None):
         with Session(connection) as db:
             # Configured administrator accounts are the source of truth. Rotate changed
             # passwords and revoke their sessions; retire earlier admin logins.
-            accounts = {'gbzh': settings.admin_gbzh_password, '郭铖焘_管': settings.admin_gbzs_password}
+            secondary_admin = '焘焘'
+            accounts = {'gbzh': settings.admin_gbzh_password, secondary_admin: settings.admin_gbzs_password}
             if not all(accounts.values()):
                 raise RuntimeError('管理员密码不能为空')
             for login, password in accounts.items():
                 account = db.scalar(select(User).where(User.login == login).with_for_update())
                 if account and account.role != 'admin':
                     raise RuntimeError(f'管理员账号 {login} 已被成员占用')
-                if login == '郭铖焘_管' and account is None:
-                    account = db.scalar(select(User).where(User.login == 'gbzs', User.role == 'admin').with_for_update())
-                    if account:
-                        account.login = login
-                        db.execute(delete(LoginSession).where(LoginSession.user_id == account.id))
+                if login == secondary_admin and account is None:
+                    for previous_login in ('郭铖焘_管', 'gbzs'):
+                        account = db.scalar(select(User).where(
+                            User.login == previous_login, User.role == 'admin').with_for_update())
+                        if account:
+                            account.login = login
+                            db.execute(delete(LoginSession).where(LoginSession.user_id == account.id))
+                            break
                 if account:
                     account.name = login
                     account.status = 'pass'

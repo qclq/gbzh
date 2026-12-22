@@ -4,6 +4,7 @@ import {useArchive} from './useArchive'
 import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { communityScope } from './useCommunityFeed'
 import HomeCoverCarousel from './HomeCoverCarousel.vue'
+import DanmakuChannel from './DanmakuChannel.vue'
 import EmbeddedVideoPlayer from './EmbeddedVideoPlayer.vue'
 import SiteHelp from './SiteHelp.vue'
 import ThemeSettings from './ThemeSettings.vue'
@@ -12,7 +13,6 @@ import 'element-plus/es/components/table/style/css'
 import 'element-plus/es/components/tag/style/css'
 
 const CommunityWall = defineAsyncComponent(() => import('./CommunityWall.vue'))
-const DanmakuChannel = defineAsyncComponent(() => import('./DanmakuChannel.vue'))
 const AdminCommunity = defineAsyncComponent(() => import('./AdminCommunity.vue'))
 const AdminHomeCovers = defineAsyncComponent(() => import('./AdminHomeCovers.vue'))
 const ChatRoom = defineAsyncComponent(() => import('./ChatRoom.vue'))

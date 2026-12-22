@@ -1474,6 +1474,11 @@ footer {
   min-width: 0;
 }
 
+.community-layout > .archive-content {
+  /* Keep the archive in its desktop column while the community panel loads. */
+  grid-area: 1 / 2;
+}
+
 .community {
   display: flex;
   flex-direction: column;
@@ -1850,6 +1855,9 @@ footer {
   .community-layout {
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;
+  }
+  .community-layout > .archive-content {
+    grid-area: auto;
   }
   .community {
     gap: 10px;
