@@ -10,7 +10,7 @@ from test_api import HEADERS, admin_login, make_client
 
 def fake_package(source, playlist, segments):
     segments.write_bytes(source.read_bytes())
-    return f'#EXTM3U\n#EXTINF:4,\n#EXT-X-BYTERANGE:4@0\n{segments.name}\n#EXT-X-ENDLIST\n'
+    return f'#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n#EXT-X-BYTERANGE:4@0\n{segments.name}\n#EXT-X-ENDLIST\n'
 
 
 def add_video(client, storage, owner, key='media/original'):
@@ -41,8 +41,8 @@ def test_backfill_publishes_both_qualities_and_retains_original(tmp_path, monkey
 
         assert video_playback.process_video(engine, storage, runtime)
         assert not video_playback.process_video(engine, storage, runtime)
-        assert 'rainyun/video/playback/existing-video/720p.mp4' in storage.objects
-        assert 'rainyun/video/playback/existing-video/360p.mp4' in storage.objects
+        assert 'rainyun/video/playback/existing-video/v2/720p.mp4' in storage.objects
+        assert 'rainyun/video/playback/existing-video/v2/360p.mp4' in storage.objects
         media = client.get('/api/media').json()[0]
         urls = media['playback']
         assert list(urls) == ['720p', '360p']
@@ -55,7 +55,10 @@ def test_backfill_publishes_both_qualities_and_retains_original(tmp_path, monkey
         base = master_url.rsplit('/', 1)[0]
         master = client.get(master_url)
         assert master.status_code == 200
+        assert '#EXT-X-STREAM-INF:BANDWIDTH=8\n720p.m3u8' in master.text
         assert master.text.index('720p.m3u8') < master.text.index('360p.m3u8')
+        mobile_master = client.get(master_url, params={'start': '360p'}).text
+        assert mobile_master.index('360p.m3u8') < mobile_master.index('720p.m3u8')
         assert client.get(f'{base}/720p.m3u8').text.splitlines()[-2] == '720p.ts'
         segment = client.get(f'{base}/720p.ts', headers={'Range': 'bytes=1-2'})
         assert (segment.status_code, segment.content) == (206, b'20')
@@ -67,7 +70,7 @@ def test_backfill_publishes_both_qualities_and_retains_original(tmp_path, monkey
         signed = client.get(f'{base}/720p.m3u8').text.splitlines()[-2]
         address = urlsplit(signed)
         assert (address.hostname, address.path) == (
-            'example.test', '/video-bucket/rainyun/video/playback/existing-video/hls/720p.ts')
+            'example.test', '/video-bucket/rainyun/video/playback/existing-video/v2/hls/720p.ts')
         assert parse_qs(address.query)['X-Amz-Expires'] == ['7200']
         redirect = client.get(urls['720p'], follow_redirects=False)
         assert redirect.status_code == 307
@@ -112,23 +115,65 @@ def test_failed_conversion_keeps_original_and_retries(tmp_path, monkeypatch):
         assert client.get(path, params={'quality': '720p'}).content == b'720p'
 
 
-def test_hls_backfill_keeps_preexisting_mp4_versions(tmp_path, monkeypatch):
+def test_hls_backfill_retires_previous_versions_only_after_publishing(tmp_path, monkeypatch):
     client, storage = make_client(tmp_path)
     monkeypatch.setattr(video_playback, 'encode_playback', lambda _, path, quality: path.write_text(quality))
     monkeypatch.setattr(video_playback, 'package_hls', fake_package)
     with client:
         path = add_video(client, storage, admin_login(client).json()['id'])
         engine, runtime = client.app.state.engine, client.app.state.runtime
+        old_hls = {}
+        for quality in video_playback.PROFILES:
+            key = video_playback.hls_key('existing-video', quality)
+            storage.objects[key] = (b'legacy', 'video/mp2t')
+            old_hls[quality] = {'key': key, 'size': 6, 'playlist': '#EXTINF:4,\n#EXT-X-BYTERANGE:6@0\n'}
         with Session(engine) as db:
-            db.add(VideoPlayback(media_id='existing-video', size_720=6, size_360=6))
+            db.add(VideoPlayback(media_id='existing-video', size_720=6, size_360=6, hls=old_hls))
             db.commit()
         for quality in video_playback.PROFILES:
             storage.objects[video_playback.playback_key('existing-video', quality)] = (b'legacy', 'video/mp4')
 
+        put = storage.put
+        def fail_hls(key, path, mime):
+            if mime == 'video/mp2t':
+                raise OSError('temporary write failure')
+            put(key, path, mime)
+
+        monkeypatch.setattr(storage, 'put', fail_hls)
+        assert video_playback.process_video(engine, storage, runtime)
+        assert client.get(path, params={'quality': '720p'}).content == b'legacy'
+        with Session(engine) as db:
+            playback = db.get(VideoPlayback, 'existing-video')
+            assert playback.encoding_version == 1 and playback.attempts == 1
+            playback.retry_at = now()
+            db.commit()
+
+        monkeypatch.setattr(storage, 'put', put)
         assert video_playback.process_video(engine, storage, runtime)
         assert not video_playback.process_video(engine, storage, runtime)
-        assert client.get(path, params={'quality': '720p'}).content == b'legacy'
-        assert client.get('/api/media').json()[0]['hls_url']
+        assert client.get(path, params={'quality': '720p'}).content == b'720p'
+        assert storage.objects[old_hls['720p']['key']][0] == b'legacy'
+        video_playback.clean_retired_playback(engine, storage)
+        assert old_hls['720p']['key'] in storage.objects
+        with Session(engine) as db:
+            playback = db.get(VideoPlayback, 'existing-video')
+            playback.retire_at = now()
+            db.commit()
+        video_playback.clean_retired_playback(engine, storage)
+        assert len(storage.objects) == 5
+        assert old_hls['720p']['key'] not in storage.objects
+
+
+def test_playlist_bandwidth_uses_only_segments_in_the_peak_window():
+    assert video_playback.playlist_bandwidth('''#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXTINF:4,
+#EXT-X-BYTERANGE:500000@0
+#EXTINF:4,
+#EXT-X-BYTERANGE:800000@500000
+#EXTINF:0.25,
+#EXT-X-BYTERANGE:60000@1300000
+''') == 1618824
 
 
 def test_cloud_download_redirect_is_signed_for_original_and_requires_login(tmp_path, monkeypatch):

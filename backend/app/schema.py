@@ -21,6 +21,13 @@ def initialize_database(engine, configure):
             connection.execute(text('ALTER TABLE video_playback ADD COLUMN object_prefix VARCHAR(200)'))
         if 'hls' not in playback_columns:
             connection.execute(text('ALTER TABLE video_playback ADD COLUMN hls JSON'))
+        if 'encoding_version' not in playback_columns:
+            connection.execute(text('ALTER TABLE video_playback ADD COLUMN encoding_version INTEGER NOT NULL DEFAULT 1'))
+            connection.execute(text('UPDATE video_playback SET attempts = 0, retry_at = CURRENT_TIMESTAMP'))
+        if 'retired_keys' not in playback_columns:
+            connection.execute(text('ALTER TABLE video_playback ADD COLUMN retired_keys JSON'))
+        if 'retire_at' not in playback_columns:
+            connection.execute(text('ALTER TABLE video_playback ADD COLUMN retire_at TIMESTAMP'))
         if engine.dialect.name == 'postgresql':
             for table in ('uploads', 'media'):
                 dtype = connection.scalar(text("""

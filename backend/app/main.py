@@ -43,7 +43,7 @@ from .home_covers import install_home_covers
 from .runtime import Runtime
 from .schema import initialize_database
 from .uploads import BATCH_LIMIT, CHUNK_SIZE, LIMITS, clean_expired, clear_unfinished_objects, store_completed, validate_upload
-from .video_playback import HLS_BANDWIDTH, PROFILES, hls_key, playback_key
+from .video_playback import ENCODING_VERSION, PROFILES, playback_key, playback_objects, playback_prefix, playlist_bandwidth
 
 MAX_SIZE = max(LIMITS.values())
 COOKIES = {'member': 'shengying_member', 'admin': 'shengying_admin'}
@@ -750,10 +750,14 @@ def create_app(settings=None, engine=None, storage=None):
         return variants
 
     @app.get('/api/media/{media_id}/hls/master.m3u8')
-    def hls_master(media_id: str, user: User = Depends(current_user), db: Session = Depends(database)):
-        hls_variants(media_id, db)
+    def hls_master(media_id: str, start: Literal['360p'] | None = None,
+                   user: User = Depends(current_user), db: Session = Depends(database)):
+        variants = hls_variants(media_id, db)
+        qualities = ('360p', '720p') if start == '360p' else PROFILES
         lines = ['#EXTM3U', '#EXT-X-VERSION:4', '#EXT-X-INDEPENDENT-SEGMENTS']
-        for quality, bandwidth in HLS_BANDWIDTH.items():
+        for quality in qualities:
+            variant = variants[quality]
+            bandwidth = variant.get('bandwidth') or playlist_bandwidth(variant['playlist'])
             lines.extend((f'#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}', f'{quality}.m3u8'))
         return Response('\n'.join(lines) + '\n', media_type='application/vnd.apple.mpegurl')
 
@@ -783,19 +787,13 @@ def create_app(settings=None, engine=None, storage=None):
         # Keep metadata if object storage fails, allowing a safe retry.
         if media.type == 'video':
             playback = db.get(VideoPlayback, media.id)
-            for quality in PROFILES:
-                key = playback_key(media.id, quality, playback.object_prefix if playback else None)
+            keys = playback_objects(media.id, playback, storage)
+            if not playback or playback.encoding_version < ENCODING_VERSION:
+                prefix = storage.key_for(playback_prefix(media.id), 'video')
+                for quality in PROFILES:
+                    keys.update((f'{prefix}/{quality}.mp4', f'{prefix}/hls/{quality}.ts'))
+            for key in sorted(keys):
                 storage.delete(key)
-                if playback is None or not playback.ready:
-                    cloud_key = storage.key_for(playback_key(media.id, quality), 'video')
-                    if cloud_key != key:
-                        storage.delete(cloud_key)
-                if playback and playback.hls:
-                    storage.delete(playback.hls[quality]['key'])
-                else:
-                    key = hls_key(media.id, quality)
-                    for candidate in {key, storage.key_for(key, 'video')}:
-                        storage.delete(candidate)
             db.execute(delete(VideoPlayback).where(VideoPlayback.media_id == media.id))
         storage.delete(media.object_key)
         if media.thumbnail_key:

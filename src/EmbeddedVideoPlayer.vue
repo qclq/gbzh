@@ -1,20 +1,28 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import hlsWorkerUrl from 'hls.js/dist/hls.worker.js?url'
+import { signedFragmentLoader } from './hlsSignedFragments.js'
 
 const props = defineProps({ src: String, poster: String, title: String, playback: Object, hlsUrl: String })
 const emit = defineEmits(['player'])
 
 const video = ref(null)
-const quality = ref('720p')
+const mobilePlayback = matchMedia('(pointer: coarse)').matches || navigator.connection?.saveData
+const firstQuality = mobilePlayback ? '360p' : '720p'
+const quality = ref(firstQuality)
 const adaptive = ref(props.hlsUrl ? 'loading' : '')
 const source = computed(() => {
   if (adaptive.value === 'loading' || adaptive.value === 'mse') return undefined
-  if (adaptive.value === 'native' && quality.value === 'auto') return props.hlsUrl
+  if (adaptive.value === 'native' && quality.value === 'auto') {
+    const url = new URL(props.hlsUrl, location.href)
+    if (mobilePlayback) url.searchParams.set('start', firstQuality)
+    return url.href
+  }
   return props.playback?.[quality.value] ?? props.src
 })
 const state = ref('')
 
-let hls, noticeTimer, resumeAt = null, retryId = 0, mounted = false
+let hls, noticeTimer, resumeAt = null, retryId = 0, mounted = false, nativeRetried = false
 
 function clearNotice() {
   clearTimeout(noticeTimer)
@@ -35,6 +43,11 @@ function playbackPaused() {
 }
 
 function playbackError() {
+  if (adaptive.value === 'native' && quality.value === 'auto' && !nativeRetried) {
+    nativeRetried = true
+    restart(undefined, !video.value.paused || video.value.currentTime > 0)
+    return
+  }
   if (adaptive.value && (hls || quality.value === 'auto')) {
     useMp4()
     return
@@ -60,18 +73,20 @@ async function useMp4() {
   await restart(fallback, shouldPlay)
 }
 
-function setHlsQuality() {
-  if (hls?.levels.length) {
-    // hls.js orders levels by bandwidth, with the 360p profile first.
-    hls.currentLevel = { auto: -1, '360p': 0, '720p': hls.levels.length - 1 }[quality.value]
-  }
+function levelFor(quality) {
+  if (quality === 'auto') return -1
+  return hls.levels.findIndex(level => new URL(level.uri, location.href).pathname.endsWith(`/${quality}.m3u8`))
 }
 
 async function restart(nextQuality, playAfterChange) {
   const player = video.value
   if (nextQuality && hls) {
     quality.value = nextQuality
-    setHlsQuality()
+    if (hls.levels.length) {
+      const level = levelFor(nextQuality)
+      if (nextQuality !== 'auto' && level === -1) return useMp4()
+      hls.currentLevel = level
+    }
     clearNotice()
     return
   }
@@ -95,6 +110,7 @@ async function restart(nextQuality, playAfterChange) {
       state.value = 'buffering'
     }, 8000)
     player.load()
+    if (!shouldPlay) return
   }
   try {
     await player.play()
@@ -117,9 +133,20 @@ onMounted(async () => {
     quality.value = 'auto'
     await nextTick()
     if (!mounted) return
-    hls = new Hls({ maxBufferLength: 12, maxMaxBufferLength: 24 })
+    const buffer = mobilePlayback
+      ? { maxBufferLength: 20, maxMaxBufferLength: 30, backBufferLength: 20 }
+      : { maxBufferLength: 12, maxMaxBufferLength: 24 }
+    const abr = mobilePlayback
+      ? { abrEwmaSlowVoD: 15, abrBandWidthFactor: 0.85, abrBandWidthUpFactor: 0.6 }
+      : {}
+    hls = new Hls({ ...buffer, ...abr, autoStartLoad: false, workerPath: hlsWorkerUrl,
+      fLoader: signedFragmentLoader(Hls.DefaultConfig.loader) })
     hls.on(Hls.Events.MANIFEST_PARSED, () => {
-      if (quality.value !== 'auto') setHlsQuality()
+      const start = levelFor(quality.value === 'auto' ? firstQuality : quality.value)
+      if (quality.value !== 'auto' && start === -1) return useMp4()
+      hls.startLevel = start
+      if (quality.value !== 'auto') hls.loadLevel = start
+      hls.startLoad()
     })
     hls.on(Hls.Events.ERROR, (_, event) => {
       if (event.fatal) useMp4()

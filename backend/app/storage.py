@@ -13,6 +13,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 
 RAINYUN_PREFIX = 'rainyun/'
+PREVIEW_URL_TTL_SECONDS = 7200
 CHAT_BUCKET = 'gbzh-chat'
 
 
@@ -163,7 +164,7 @@ class Storage:
 
     def preview_url(self, key, *, image=False):
         # Keep gallery URLs stable and allow short-lived caching in the viewer's browser.
-        return self.signed_read_url(key, 7200, {
+        return self.signed_read_url(key, PREVIEW_URL_TTL_SECONDS, {
             'ResponseContentDisposition': 'inline',
             'ResponseCacheControl': 'private, max-age=300' if image else 'private, no-store',
         })
