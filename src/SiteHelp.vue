@@ -37,10 +37,11 @@ const topics = [
 
 const visibleTopics = computed(() => topics.filter(topic => props.loginPage || !topic.loginOnly))
 const activeTopic = ref(topics[0])
-const open = ref(false)
+const open = defineModel({ type: Boolean, required: true })
 const feedbackText = ref('')
 const feedbackCategory = ref('')
 const sending = ref(false)
+defineExpose({ sending })
 const sent = ref(false)
 const error = ref('')
 const emailFallback = ref(false)

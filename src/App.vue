@@ -3,6 +3,7 @@ import {Picture, VideoCamera, Headset, Plus, ArrowRight, Search, Close, SwitchBu
 import {useArchive} from './useArchive'
 import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { communityScope } from './useCommunityFeed'
+import { useSiteBack } from './useSiteBack'
 import HomeCoverCarousel from './HomeCoverCarousel.vue'
 import DanmakuChannel from './DanmakuChannel.vue'
 import EmbeddedVideoPlayer from './EmbeddedVideoPlayer.vue'
@@ -31,6 +32,59 @@ const { data, user, page, authMode, admin, year, column, years, query, filter, s
 
 const community = ref(null), moderator = ref(null), previewPlayer = ref(null)
 const themeOpen = ref(false)
+const helpOpen = ref(false), help = ref(null), uploadDialog = ref(null)
+let lastPreview = null
+watch(selected, media => { if (media) lastPreview = media })
+watch(() => user.value?.id, () => {
+  lastPreview = null
+  helpOpen.value = false
+})
+
+const navigationTrail = computed(() => {
+  const view = page.value
+  if (view === 'boot') return []
+  const root = { page: view === 'login' || view === 'password' ? view : 'years', account: user.value?.id ?? null }
+  const trail = [root]
+  if (view === 'login' && authMode.value !== 'login') trail.push({ page: 'login', mode: authMode.value })
+  if (view === 'columns' || view === 'wall') trail.push({ page: 'columns', year: year.value })
+  if (view === 'wall') trail.push({ page: 'wall', year: year.value, column: column.value })
+  if (view === 'chat' || view === 'admin') trail.push({ page: view })
+  if (selected.value) trail.push({ dialog: 'preview', mediaId: selected.value.id })
+  if (uploadOpen.value) trail.push({ dialog: 'upload' })
+  if (passwordOpen.value && view !== 'password') trail.push({ dialog: 'password' })
+  if (themeOpen.value) trail.push({ dialog: 'theme' })
+  if (helpOpen.value) trail.push({ dialog: 'help' })
+  return trail
+})
+
+function restoreNavigation(trail) {
+  const view = trail.filter(item => item.page).at(-1)
+  const dialogs = trail.filter(item => item.dialog)
+  const previewId = dialogs.find(item => item.dialog === 'preview')?.mediaId
+  if (selected.value && selected.value.id !== previewId) closePreview()
+  if (view.page === 'login') {
+    const mode = view.mode ?? 'login'
+    if (authMode.value !== mode) setAuthMode(mode)
+  } else if (view.page === 'wall') {
+    if (page.value !== 'wall' || year.value !== view.year || column.value !== view.column) {
+      chooseYear(view.year)
+      chooseColumn(view.column)
+    }
+  } else if (view.page === 'columns') {
+    chooseYear(view.year)
+  } else if (view.page !== 'admin' || admin.value) {
+    page.value = view.page
+  }
+  if (previewId && !selected.value && lastPreview?.id === previewId) void preview(lastPreview)
+  if (view.page !== 'password') passwordOpen.value = dialogs.some(item => item.dialog === 'password')
+  uploadOpen.value = dialogs.some(item => item.dialog === 'upload')
+  themeOpen.value = dialogs.some(item => item.dialog === 'theme')
+  helpOpen.value = dialogs.some(item => item.dialog === 'help')
+}
+
+useSiteBack(navigationTrail, restoreNavigation, () => !authBusy.value && !passwordBusy.value &&
+  !uploadDialog.value?.active && !help.value?.sending && page.value !== 'password')
+
 const galleryGrid = ref(null), galleryHeading = ref(null)
 const mediaFilters = [
   { id: 'image', label: '照片', icon: Picture },
@@ -271,7 +325,7 @@ function cancelPull() {
     <div class="demo-entry"><span>播音中心成员与校友的照片、节目视频和录音馆藏。</span><small>新成员注册后，需由管理员审核通过方可登录。</small></div>
    </div>
    <footer class="auth-footer">
-    <SiteHelp login-page />
+    <SiteHelp ref="help" v-model="helpOpen" login-page />
     <button type="button" class="text-button auth-admin-link" :disabled="authBusy"
       @click="setAuthMode(authMode==='admin'?'login':'admin')">
       {{ authMode==='admin' ? '返回成员登录' : '管理员入口 ↗' }}
@@ -418,7 +472,7 @@ function cancelPull() {
   </div>
   <footer class="member-footer">
    <span>声影 © {{years[0]}} · 播音中心</span>
-   <SiteHelp :username="user.name" />
+   <SiteHelp ref="help" v-model="helpOpen" :username="user.name" />
    <span>把我们的故事，留在这里。</span>
   </footer>
   </main>
@@ -430,7 +484,7 @@ function cancelPull() {
    <button type="button" class="text-button" @click="mute">{{ muted ? '取消静音' : '静音' }}</button>
   </div>
  </div>
- <UploadDialog v-if="uploadOpen && user" v-model="uploadOpen" :year="year" :column="column"
+ <UploadDialog v-if="uploadOpen && user" ref="uploadDialog" v-model="uploadOpen" :year="year" :column="column"
    :limits="uploadLimits" :batch-limit="uploadBatchLimit" @uploaded="uploaded" />
  <el-dialog :model-value="!!selected" @close="closePreview" width="min(1050px, 95vw)" class="preview-dialog" :show-close="false"><template v-if="selected"><div class="preview-layout"><DanmakuChannel :key="selected.id" :params="mediaParams" :update="liveUpdate" :admin="admin" :media-type="selected.type" :player="previewPlayer" media>
   <button class="preview-close" @click="closePreview" aria-label="关闭预览"><el-icon><Close/></el-icon></button>

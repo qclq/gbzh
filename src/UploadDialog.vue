@@ -122,6 +122,7 @@ function close() {
   queue.value = []
   emit('update:modelValue', false)
 }
+defineExpose({ active })
 </script>
 
 <template>
