@@ -394,7 +394,7 @@ function cancelPull() {
     </div>
     <div class="section-title"><h3>时光索引</h3></div>
     <div v-if="archiveYears?.length" class="year-grid"><button v-for="y in archiveYears" :key="y" @click="chooseYear(y)"><strong>{{y}}</strong><span>级 <i>↗</i></span><small>{{totals[y] || 0}} 份记忆</small></button></div>
-    <el-empty v-else-if="archiveYears" description="暂无成员注册" />
+    <el-empty v-else-if="archiveYears" description="暂无已通过审核的成员" />
    </template>
    <template v-if="page==='columns'"><div class="section-title"><h3>选择一个栏目</h3><el-button text @click="page='years'">← 重新选择年级</el-button></div><div class="column-grid"><button v-for="(c,i) in columnChoices" :key="c" @click="chooseColumn(c)"><span class="column-number">{{String(i+1).padStart(2,'0')}} /</span><h2>{{c==='总'?'年级总览':c}}</h2><p>{{totals[c] || 0}} 份记忆 <span>{{ historicColumns.includes(c) ? "历史归档" : "进入频道" }} ↗</span></p></button></div></template>
    <template v-if="page === 'wall'">

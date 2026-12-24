@@ -94,24 +94,41 @@ def test_cohorts_and_scope_moderation(tmp_path):
                           'column': '新闻纵览', 'id': entry_id}).json()['entries'] == []
 
 
-def test_home_years_follow_distinct_registered_members(tmp_path):
+def test_home_years_follow_distinct_approved_members(tmp_path, monkeypatch):
+    events = []
+    monkeypatch.setattr(main.Runtime, 'emit', lambda self, kind, year: events.append((kind, year)))
     client, _ = make_client(tmp_path)
     with client:
         assert client.get('/api/archive/years').status_code == 401
         assert admin_login(client).status_code == 200
         assert client.get('/api/archive/years').json() == {'years': []}
 
-        for name, year in [('成员甲', 2024), ('成员乙', 2025), ('成员丙', 2024)]:
+        for name, year in [('成员甲', 2024), ('成员乙', 2025), ('成员丙', 2024), ('未通过成员', 2019)]:
             assert post(client, '/api/auth/register', {'name': name, 'password': 'memberpass',
                         'year': year, 'column': '读书时间'}).status_code == 201
-        assert client.get('/api/archive/years').json() == {'years': [2025, 2024]}
-
-        approve(client)
-        assert login(client, '成员甲').status_code == 200
-        assert client.get('/api/archive/years').json() == {'years': [2025, 2024]}
-
         assert post(client, '/api/auth/register', {'name': '早期成员', 'password': 'memberpass',
                     'year': 1999, 'column': '英语沙龙'}).status_code == 201
+        assert client.get('/api/archive/years').json() == {'years': []}
+        assert events == []
+
+        users = {user['name']: user['id'] for user in client.get('/api/admin/users').json()}
+        for name, status in [('未通过成员', 'rejected'), ('成员甲', 'pass'), ('成员乙', 'pass'), ('成员丙', 'pass')]:
+            assert client.patch(f'/api/admin/users/{users[name]}', json={'status': status},
+                                headers=HEADERS).status_code == 200
+        assert client.get('/api/archive/years').json() == {'years': [2025, 2024]}
+        assert events == [('archive-years', 2024), ('archive-years', 2025), ('archive-years', 2024)]
+
+        assert post(client, f"/api/admin/users/{users['成员丙']}/access", {'action': 'disable'}).status_code == 200
+        assert client.get('/api/archive/years').json() == {'years': [2025, 2024]}
+        assert post(client, f"/api/admin/users/{users['成员甲']}/access", {'action': 'disable'}).status_code == 200
+        assert client.get('/api/archive/years').json() == {'years': [2025]}
+        assert post(client, f"/api/admin/users/{users['成员甲']}/access", {'action': 'enable'}).status_code == 200
+        assert client.get('/api/archive/years').json() == {'years': [2025, 2024]}
+        assert events[-3:] == [('archive-years', 2024)] * 3
+
+        assert client.patch(f"/api/admin/users/{users['早期成员']}", json={'status': 'pass'},
+                            headers=HEADERS).status_code == 200
+        assert login(client, '成员甲').status_code == 200
         assert client.get('/api/archive/years').json() == {'years': [2025, 2024, 1999]}
         assert client.get('/api/media/counts', params={'year': 1999}).status_code == 200
 

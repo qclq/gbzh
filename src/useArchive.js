@@ -173,9 +173,9 @@ export function useArchive() {
     }
     if (scope.view === 'wall') return refreshGallery(request, scope, updateCounts)
     try {
-      let media = null, users = null, sizes = null, registeredCohorts = null
+      let media = null, users = null, sizes = null, approvedCohorts = null
       if (scope.view === 'years') {
-        [registeredCohorts, sizes] = await Promise.all([
+        [approvedCohorts, sizes] = await Promise.all([
           api('/archive/years'), api('/media/counts'), reloadHomeCovers(),
         ])
       }
@@ -190,7 +190,7 @@ export function useArchive() {
         data.value.media = append ? [...data.value.media, ...rows] : rows
       }
       if (sizes) totals.value = sizes
-      if (registeredCohorts) archiveYears.value = registeredCohorts.years
+      if (approvedCohorts) archiveYears.value = approvedCohorts.years
       if (users) data.value.users = users
     } catch (error) {
       if (request === pageVersion) throw error
@@ -250,7 +250,7 @@ export function useArchive() {
             if (page.value === 'years' && (resync || events.some(event => event.type === 'home-covers'))) {
               await reloadHomeCovers()
             }
-            if (page.value === 'years' && events.some(event => event.type === 'registration')) await refresh()
+            if (page.value === 'years' && events.some(event => event.type === 'archive-years')) await refresh()
             else if (events.some(event => event.type === 'media') && !refreshing.value) await refresh()
             const active = selected.value?.id
             if (active && events.some(event => event.type === 'comments' && event.subject === active)) await reloadComments(active)

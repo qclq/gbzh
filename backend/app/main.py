@@ -433,9 +433,10 @@ def create_app(settings=None, engine=None, storage=None):
         return {'registered': db.scalar(select(func.count()).select_from(User).where(User.role == 'user'))}
 
     @app.get('/api/archive/years')
-    def registered_years(user: User = Depends(current_user), db: Session = Depends(database)):
-        years = db.scalars(select(User.year).where(User.role == 'user', User.year.in_(ARCHIVE_YEARS))
-                           .distinct().order_by(User.year.desc())).all()
+    def approved_archive_years(user: User = Depends(current_user), db: Session = Depends(database)):
+        years = db.scalars(select(User.year).where(
+            User.role == 'user', User.status == 'pass', User.year.in_(ARCHIVE_YEARS)
+        ).distinct().order_by(User.year.desc())).all()
         return {'years': years}
 
     @app.post('/api/feedback', status_code=204)
@@ -513,7 +514,6 @@ def create_app(settings=None, engine=None, storage=None):
         except IntegrityError:
             db.rollback()
             raise HTTPException(409, '该姓名或账号已注册')
-        runtime.emit('registration', body.year)
         return {'message': '注册成功，请等待管理员审核'}
 
     def authenticate(body, response, request, db, scope):
@@ -619,6 +619,8 @@ def create_app(settings=None, engine=None, storage=None):
             db.execute(delete(LoginSession).where(LoginSession.user_id == user.id))
         db.add(ModerationLog(admin_id=admin.id, action='review', subject=user.id, scope=body.status))
         db.commit()
+        if body.status == 'pass':
+            runtime.emit('archive-years', user.year)
         return public_user(user)
 
     @app.post('/api/admin/users/{user_id}/access')
@@ -640,6 +642,8 @@ def create_app(settings=None, engine=None, storage=None):
         db.add(ModerationLog(admin_id=admin.id, action=body.action, subject=user.id, scope='member'))
         profile = public_user(user)
         db.commit()
+        if body.action in ('disable', 'enable'):
+            runtime.emit('archive-years', profile['year'])
         return profile
 
     @app.get('/api/media/counts')
