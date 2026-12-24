@@ -19,7 +19,7 @@ const AdminHomeCovers = defineAsyncComponent(() => import('./AdminHomeCovers.vue
 const ChatRoom = defineAsyncComponent(() => import('./ChatRoom.vue'))
 const UploadDialog = defineAsyncComponent(() => import('./UploadDialog.vue'))
 
-const { data, user, page, authMode, admin, year, column, years, query, filter, selected, mediaUrl,
+const { data, user, page, authMode, admin, year, column, registrationYears, archiveYears, query, filter, selected, mediaUrl,
   uploadOpen, uploadLimits, uploadBatchLimit, uploaded, registered, authBusy, connectionError, bootstrap,
   rememberAccount, updateRememberedAccount, setAuthMode, passwordOpen, passwordBusy,
   passwordForm, changePassword, clearPasswordForm, updateMemberAccess,
@@ -112,7 +112,16 @@ async function turnGalleryPage(direction) {
   galleryHeading.value?.focus({ preventScroll: true })
   galleryHeading.value?.scrollIntoView({ block: 'start' })
 }
-const featuredYear = computed(() => memberArchive.value?.year ?? years.value[0])
+const featuredYear = computed(() => memberArchive.value?.year ?? archiveYears.value?.[0])
+const acknowledgements = [
+  { year: 2025, label: '25读书时间 李陈皓' },
+  { year: 2024, label: '24新闻纵天下 郭铖焘' },
+  { year: 2024, label: '24英语沙龙 沈巧' },
+  { year: 2025, label: '25读书时间 李雨虹' },
+  { year: 2025, label: '25人物访谈 张洵' },
+]
+const visibleAcknowledgements = computed(() =>
+  acknowledgements.filter(item => archiveYears.value?.includes(item.year)))
 const communityParams = computed(() => {
   if (page.value === 'years') return { zone: 'home' }
   if (page.value === 'columns') return { zone: 'selection', year: year.value }
@@ -315,7 +324,7 @@ function cancelPull() {
      <el-icon aria-hidden="true"><Brush /></el-icon> 页面主题
     </button>
    </div>
-   <div class="auth-form"><div class="eyebrow">WELCOME BACK</div><h2>{{authMode==='register'?'让故事，有你的名字':authMode==='admin'?'管理我们的共同记忆':'好久不见，老朋友。'}}</h2><p>登录声影，重逢那些闪闪发光的日子。</p><el-form label-position="top" :disabled="authBusy" @submit.prevent="login()"><div class="form-row" v-if="authMode==='register'"><el-form-item label="所属年级"><el-select v-model="form.year" placeholder="请选择您所属年纪"><el-option v-for="y in years" :key="y" :value="y" :label="y+' 级'"/></el-select></el-form-item><el-form-item label="所属栏目"><el-select v-model="form.column" placeholder="请选择栏目"><el-option v-for="c in registrationColumns.filter(item=>item!=='总')" :key="c" :value="c"/></el-select></el-form-item></div><el-form-item :label="authMode==='admin'?'管理员账号':'姓名'"><el-input v-model="form.name" autocomplete="username" placeholder="请输入你的姓名 / 账号" size="large"/></el-form-item><el-form-item label="密码"><el-input v-model="form.password" type="password" :autocomplete="authMode==='register'?'new-password':'current-password'" show-password placeholder="请输入密码" size="large"/></el-form-item>
+   <div class="auth-form"><div class="eyebrow">WELCOME BACK</div><h2>{{authMode==='register'?'让故事，有你的名字':authMode==='admin'?'管理我们的共同记忆':'好久不见，老朋友。'}}</h2><p>登录声影，重逢那些闪闪发光的日子。</p><el-form label-position="top" :disabled="authBusy" @submit.prevent="login()"><div class="form-row" v-if="authMode==='register'"><el-form-item label="所属年级"><el-select v-model="form.year" placeholder="请选择所属年级"><el-option v-for="y in registrationYears" :key="y" :value="y" :label="y+' 级'"/></el-select></el-form-item><el-form-item label="所属栏目"><el-select v-model="form.column" placeholder="请选择栏目"><el-option v-for="c in registrationColumns.filter(item=>item!=='总')" :key="c" :value="c"/></el-select></el-form-item></div><el-form-item :label="authMode==='admin'?'管理员账号':'姓名'"><el-input v-model="form.name" autocomplete="username" placeholder="请输入你的姓名 / 账号" size="large"/></el-form-item><el-form-item label="密码"><el-input v-model="form.password" type="password" :autocomplete="authMode==='register'?'new-password':'current-password'" show-password placeholder="请输入密码" size="large"/></el-form-item>
     <label v-if="authMode==='login'" class="remember-account">
       <input type="checkbox" :checked="rememberAccount" :disabled="authBusy"
         @change="updateRememberedAccount($event.target.checked)">
@@ -356,7 +365,7 @@ function cancelPull() {
    <template v-else>
    <component :is="communityParams ? DanmakuChannel : 'div'" :key="activeScope"
      v-bind="communityParams ? { params: communityParams, update: liveUpdate, admin } : {}">
-   <section class="page-heading"><div><div class="eyebrow">{{page==='years'?'THE YEARS WE SHARED':page==='columns'?'FIND YOUR FREQUENCY':page==='admin'?'MEMORY KEEPERS':'THE MEMORY COLLECTION'}}</div><h1>{{page==='years'?'每一届，都有自己的回响。':page==='columns'?year+' 级，找到我们的频道。':page==='admin'?'共同记忆，用心守护。':'那年，我们在播音中心。'}}</h1><p>{{page==='years'?'选择 2023–2026 级，打开对应的纪念册。':page==='columns'?'选择栏目，重逢熟悉的声音。':page==='admin'?'审核新成员，整理旧时光。':'那些关于热爱、陪伴与成长的瞬间，都在这里。'}}</p></div><el-button v-if="page==='wall'" type="primary" size="large" :icon="Plus" @click="uploadOpen=true">上传我们的回忆</el-button></section>
+   <section class="page-heading"><div><div class="eyebrow">{{page==='years'?'THE YEARS WE SHARED':page==='columns'?'FIND YOUR FREQUENCY':page==='admin'?'MEMORY KEEPERS':'THE MEMORY COLLECTION'}}</div><h1>{{page==='years'?'每一届，都有自己的回响。':page==='columns'?year+' 级，找到我们的频道。':page==='admin'?'共同记忆，用心守护。':'那年，我们在播音中心。'}}</h1><p>{{page==='years'?'选择年级，打开对应的纪念册。':page==='columns'?'选择栏目，重逢熟悉的声音。':page==='admin'?'审核新成员，整理旧时光。':'那些关于热爱、陪伴与成长的瞬间，都在这里。'}}</p></div><el-button v-if="page==='wall'" type="primary" size="large" :icon="Plus" @click="uploadOpen=true">上传我们的回忆</el-button></section>
    </component>
    <button v-if="page === 'years' && memberArchive" type="button" class="member-archive" @click="openMemberArchive">
      <el-icon class="member-archive-icon" aria-hidden="true"><FolderOpened /></el-icon>
@@ -366,15 +375,12 @@ function cancelPull() {
      </span>
      <el-icon aria-hidden="true"><ArrowRight /></el-icon>
    </button>
-   <section v-if="page==='years'" class="acknowledgements">
+   <section v-if="page === 'years' && visibleAcknowledgements.length" class="acknowledgements">
      <h3>特别鸣谢</h3>
-     <ul>
-       <li>25读书时间 李陈皓</li><li>24新闻纵天下 郭铖焘</li><li>24英语沙龙 沈巧</li>
-       <li>25读书时间 李雨虹</li><li>25人物访谈 张洵</li>
-     </ul>
+     <ul><li v-for="item in visibleAcknowledgements" :key="item.label">{{ item.label }}</li></ul>
    </section>
    <div :class="{ 'community-layout': communityParams }">
-   <CommunityWall v-if="communityParams" :key="activeScope" ref="community" :params="communityParams" :update="liveUpdate" :admin="admin" />
+   <CommunityWall v-if="communityParams" :key="activeScope" ref="community" :params="communityParams" :archive-years="archiveYears" :update="liveUpdate" :admin="admin" />
    <div class="archive-content">
    <template v-if="page === 'years'">
     <div v-if="featuredYear" class="year-feature" @click="chooseYear(featuredYear)">
@@ -386,8 +392,9 @@ function cancelPull() {
      </div>
      <HomeCoverCarousel :selection="homeCovers" />
     </div>
-    <div class="section-title"><h3>时光索引</h3><span>{{ years.at(-1) }} — {{ years[0] }}</span></div>
-    <div class="year-grid"><button v-for="y in years" :key="y" @click="chooseYear(y)"><strong>{{y}}</strong><span>级 <i>↗</i></span><small>{{totals[y] || 0}} 份记忆</small></button></div>
+    <div class="section-title"><h3>时光索引</h3></div>
+    <div v-if="archiveYears?.length" class="year-grid"><button v-for="y in archiveYears" :key="y" @click="chooseYear(y)"><strong>{{y}}</strong><span>级 <i>↗</i></span><small>{{totals[y] || 0}} 份记忆</small></button></div>
+    <el-empty v-else-if="archiveYears" description="暂无成员注册" />
    </template>
    <template v-if="page==='columns'"><div class="section-title"><h3>选择一个栏目</h3><el-button text @click="page='years'">← 重新选择年级</el-button></div><div class="column-grid"><button v-for="(c,i) in columnChoices" :key="c" @click="chooseColumn(c)"><span class="column-number">{{String(i+1).padStart(2,'0')}} /</span><h2>{{c==='总'?'年级总览':c}}</h2><p>{{totals[c] || 0}} 份记忆 <span>{{ historicColumns.includes(c) ? "历史归档" : "进入频道" }} ↗</span></p></button></div></template>
    <template v-if="page === 'wall'">
@@ -463,7 +470,7 @@ function cancelPull() {
       <el-button text type="danger" @click="updateMemberAccess(row,'reset-password')">重置密码</el-button>
     </template></el-table-column></el-table><el-table v-else-if="adminTab==='media'" :data="data.media"><el-table-column prop="title" label="影像名称"/><el-table-column prop="name" label="上传人"/><el-table-column prop="year" label="年级"/><el-table-column label="操作"><template #default="{row}"><el-button text @click="preview(row)">预览</el-button><el-button text type="danger" @click="removeMedia(row)">删除</el-button></template></el-table-column></el-table>
      <el-button v-if="adminTab==='media' && mediaHasMore" :loading="refreshing" @click="loadMore">加载更多</el-button>
-     <AdminCommunity v-if="adminTab==='community'" ref="moderator" :years="years" :column-config="columnConfig" />
+     <AdminCommunity v-if="adminTab==='community'" ref="moderator" :years="registrationYears" :column-config="columnConfig" />
      <AdminHomeCovers v-if="adminTab==='covers'" />
    </template>
    </div>
@@ -471,7 +478,7 @@ function cancelPull() {
    </template>
   </div>
   <footer class="member-footer">
-   <span>声影 © {{years[0]}} · 播音中心</span>
+   <span>声影 © {{registrationYears[0]}} · 播音中心</span>
    <SiteHelp ref="help" v-model="helpOpen" :username="user.name" />
    <span>把我们的故事，留在这里。</span>
   </footer>

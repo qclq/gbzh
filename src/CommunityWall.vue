@@ -4,7 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from './api'
 import { compareEntries, useCommunityFeed } from './useCommunityFeed'
 
-const props = defineProps({ params: Object, update: Object, admin: Boolean })
+const props = defineProps({ params: Object, update: Object, admin: Boolean, archiveYears: Array })
 const mobile = window.matchMedia('(max-width: 980px)')
 const opened = ref(!mobile.matches)
 const onViewport = event => { opened.value = !event.matches }
@@ -19,6 +19,8 @@ const error = ref(''), appendError = ref(''), postError = ref('')
 const draft = ref({ message: '', farewell: '' }), posting = ref(null), deleting = ref(null)
 const recommendations = position => extras.value.filter(item => item.kind === 'recommendation' && item.position === position)
 const farewells = computed(() => extras.value.filter(item => item.kind === 'farewell'))
+const visibleFeatured = computed(() => featured.value.filter(item =>
+  item.year == null || props.archiveYears?.includes(item.year)))
 const PAGE_WINDOW = 3
 
 function merge(existing, ids, incoming) {
@@ -226,9 +228,9 @@ defineExpose({ refresh })
         <p v-if="postError" class="community-feedback" role="alert">{{ postError }}</p>
       </div>
     </section>
-    <section v-if="featured.length" class="community-section featured-messages">
+    <section v-if="visibleFeatured.length" class="community-section featured-messages">
       <h3>精选留言</h3>
-      <article v-for="item in featured" :key="item.id" :class="{ 'community-bottom': item.position === 'bottom' }">
+      <article v-for="item in visibleFeatured" :key="item.id" :class="{ 'community-bottom': item.position === 'bottom' }">
         <div class="message-header">
           <strong>{{ item.author }}</strong>
           <el-button v-if="admin" text type="danger" :loading="deleting === item.id"

@@ -432,6 +432,12 @@ def create_app(settings=None, engine=None, storage=None):
     def stats(db: Session = Depends(database)):
         return {'registered': db.scalar(select(func.count()).select_from(User).where(User.role == 'user'))}
 
+    @app.get('/api/archive/years')
+    def registered_years(user: User = Depends(current_user), db: Session = Depends(database)):
+        years = db.scalars(select(User.year).where(User.role == 'user', User.year.in_(ARCHIVE_YEARS))
+                           .distinct().order_by(User.year.desc())).all()
+        return {'years': years}
+
     @app.post('/api/feedback', status_code=204)
     def submit_feedback(body: FeedbackInput, request: Request, db: Session = Depends(database)):
         if not (settings.feedback_smtp_host and settings.feedback_smtp_user and settings.feedback_smtp_password):
@@ -507,6 +513,7 @@ def create_app(settings=None, engine=None, storage=None):
         except IntegrityError:
             db.rollback()
             raise HTTPException(409, '该姓名或账号已注册')
+        runtime.emit('registration', body.year)
         return {'message': '注册成功，请等待管理员审核'}
 
     def authenticate(body, response, request, db, scope):

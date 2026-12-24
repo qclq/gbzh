@@ -9,7 +9,8 @@ const STARTUP_RETRY_DELAYS = [1000, 2000, 4000, 8000, 15000]
 export function useArchive() {
   const data = ref({ users: [], media: [], comments: [] })
   const user = ref(null), page = ref('boot'), authMode = ref('login'), admin = ref(false)
-  const year = ref(new Date().getFullYear()), column = ref('总'), years = ref([])
+  const year = ref(new Date().getFullYear()), column = ref('总')
+  const registrationYears = ref([]), archiveYears = ref(null)
   const query = ref(''), filter = ref('image'), selected = ref(null), mediaUrl = ref('')
   const uploadOpen = ref(false), authBusy = ref(false), connectionError = ref('')
   const columnConfig = ref(null), uploadLimits = ref({}), liveUpdate = ref(null)
@@ -30,7 +31,7 @@ export function useArchive() {
   const registrationColumns = computed(() => roster(form.value.year))
   const memberArchive = computed(() => {
     const member = user.value
-    if (!member || admin.value || !years.value.includes(member.year)) return null
+    if (!member || admin.value || !archiveYears.value?.includes(member.year)) return null
     const hasColumn = roster(member.year).includes(member.column) || columnConfig.value?.legacy.includes(member.column)
     return { year: member.year, column: hasColumn ? member.column : null }
   })
@@ -101,6 +102,7 @@ export function useArchive() {
     totals.value = {}; kindCounts.value = {}; uploadOpen.value = false; liveUpdate.value = null
     resetGallery()
     homeCovers.value = { version: -1, covers: [] }
+    archiveYears.value = null
     closePreview(); resetMusic()
   }
   function fail(error) {
@@ -171,8 +173,12 @@ export function useArchive() {
     }
     if (scope.view === 'wall') return refreshGallery(request, scope, updateCounts)
     try {
-      let media = null, users = null, sizes = null
-      if (scope.view === 'years') [sizes] = await Promise.all([api('/media/counts'), reloadHomeCovers()])
+      let media = null, users = null, sizes = null, registeredCohorts = null
+      if (scope.view === 'years') {
+        [registeredCohorts, sizes] = await Promise.all([
+          api('/archive/years'), api('/media/counts'), reloadHomeCovers(),
+        ])
+      }
       if (scope.view === 'columns') sizes = await api(`/media/counts?${yearQuery}`)
       if (scope.view === 'admin' && scope.tab === 'media') media = await api(`/admin/media?${pageQuery}`)
       if (scope.view === 'admin' && scope.tab === 'users') users = await api('/admin/users')
@@ -184,6 +190,7 @@ export function useArchive() {
         data.value.media = append ? [...data.value.media, ...rows] : rows
       }
       if (sizes) totals.value = sizes
+      if (registeredCohorts) archiveYears.value = registeredCohorts.years
       if (users) data.value.users = users
     } catch (error) {
       if (request === pageVersion) throw error
@@ -243,7 +250,8 @@ export function useArchive() {
             if (page.value === 'years' && (resync || events.some(event => event.type === 'home-covers'))) {
               await reloadHomeCovers()
             }
-            if (events.some(event => event.type === 'media') && !refreshing.value) await refresh()
+            if (page.value === 'years' && events.some(event => event.type === 'registration')) await refresh()
+            else if (events.some(event => event.type === 'media') && !refreshing.value) await refresh()
             const active = selected.value?.id
             if (active && events.some(event => event.type === 'comments' && event.subject === active)) await reloadComments(active)
           }
@@ -282,7 +290,7 @@ export function useArchive() {
       if (['users', 'media', 'community', 'covers'].includes(view.adminTab)) adminTab.value = view.adminTab
     } else if (['years', 'chat'].includes(view?.page)) {
       page.value = view.page
-    } else if (['columns', 'wall'].includes(view?.page) && years.value.includes(view.year)) {
+    } else if (['columns', 'wall'].includes(view?.page) && registrationYears.value.includes(view.year)) {
       year.value = view.year
       page.value = 'columns'
       if (view.page === 'wall' && (roster(view.year).includes(view.column) || columnConfig.value.legacy.includes(view.column))) {
@@ -333,7 +341,7 @@ export function useArchive() {
           return null
         }),
       ])
-      years.value = config.years; columnConfig.value = config.column_config; uploadLimits.value = config.upload_limits
+      registrationYears.value = config.years; columnConfig.value = config.column_config; uploadLimits.value = config.upload_limits
       uploadBatchLimit.value = config.upload_batch_limit
       if (account) enter(account, savedView(account))
       else resetSession()
@@ -600,7 +608,7 @@ export function useArchive() {
     authChannel?.close()
     resetSession({ keepView: true })
   })
-  return { data, user, page, authMode, admin, year, column, years, query, filter, selected, mediaUrl,
+  return { data, user, page, authMode, admin, year, column, registrationYears, archiveYears, query, filter, selected, mediaUrl,
     uploadOpen, uploadLimits, uploadBatchLimit, uploaded, registered, authBusy, connectionError, bootstrap,
     rememberAccount, updateRememberedAccount, setAuthMode, passwordOpen, passwordBusy,
     passwordForm, changePassword, clearPasswordForm, updateMemberAccess,

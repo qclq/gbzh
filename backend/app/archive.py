@@ -3,8 +3,8 @@ from fastapi import HTTPException
 LEGACY_COLUMNS = ('总', '读书时间', '新闻纵天下', '天下体育', '男生女生', '英语沙龙',
                   '音乐咖啡屋', '人物访谈', '心理导航', '生活时尚', '神游天下')
 CURRENT_COLUMNS = ('总', '新闻纵览', '读书时间', '榜样力量', '中华文脉', '当代青年')
-ARCHIVE_YEARS = (2026, 2025, 2024, 2023)
-COLUMN_COHORT = ARCHIVE_YEARS[0]
+COLUMN_COHORT = 2026
+ARCHIVE_YEARS = tuple(range(2026, 1998, -1))
 
 
 def columns_for(year):

@@ -62,10 +62,10 @@ def test_cohorts_and_scope_moderation(tmp_path):
     with client:
         registration = {'name': '新人', 'year': 2026, 'password': 'memberpass'}
         config = client.get('/api/config').json()
-        assert config['years'] == [2026, 2025, 2024, 2023]
+        assert config['years'] == list(range(2026, 1998, -1))
         assert config['upload_batch_limit'] == 30
         assert client.get('/api/stats').json() == {'registered': 0}
-        for year in (2022, 2027):
+        for year in (1998, 2027):
             assert post(client, '/api/auth/register',
                         {**registration, 'year': year, 'column': '读书时间'}).status_code == 422
         assert config['upload_limits'] == {'image': 1024 ** 3, 'audio': 1024 ** 3, 'video': 3 * 1024 ** 3}
@@ -92,6 +92,28 @@ def test_cohorts_and_scope_moderation(tmp_path):
         assert client.get('/api/community').json()['featured'] == []
         assert client.get('/api/community/changes', params={'zone': 'column', 'year': 2026,
                           'column': '新闻纵览', 'id': entry_id}).json()['entries'] == []
+
+
+def test_home_years_follow_distinct_registered_members(tmp_path):
+    client, _ = make_client(tmp_path)
+    with client:
+        assert client.get('/api/archive/years').status_code == 401
+        assert admin_login(client).status_code == 200
+        assert client.get('/api/archive/years').json() == {'years': []}
+
+        for name, year in [('成员甲', 2024), ('成员乙', 2025), ('成员丙', 2024)]:
+            assert post(client, '/api/auth/register', {'name': name, 'password': 'memberpass',
+                        'year': year, 'column': '读书时间'}).status_code == 201
+        assert client.get('/api/archive/years').json() == {'years': [2025, 2024]}
+
+        approve(client)
+        assert login(client, '成员甲').status_code == 200
+        assert client.get('/api/archive/years').json() == {'years': [2025, 2024]}
+
+        assert post(client, '/api/auth/register', {'name': '早期成员', 'password': 'memberpass',
+                    'year': 1999, 'column': '英语沙龙'}).status_code == 201
+        assert client.get('/api/archive/years').json() == {'years': [2025, 2024, 1999]}
+        assert client.get('/api/media/counts', params={'year': 1999}).status_code == 200
 
 
 def test_member_cookie_survives_application_restart_until_fixed_expiry(tmp_path, monkeypatch):
