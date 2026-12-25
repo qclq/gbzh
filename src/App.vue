@@ -1,10 +1,11 @@
 <script setup>
-import {Picture, VideoCamera, Headset, Plus, ArrowRight, Search, Close, SwitchButton, Lock, User, FolderOpened, VideoPlay, VideoPause, Brush, ChatDotRound} from '@element-plus/icons-vue'
+import {Picture, VideoCamera, Headset, Plus, ArrowRight, Search, Close, SwitchButton, Lock, User, FolderOpened, Brush, ChatDotRound} from '@element-plus/icons-vue'
 import {useArchive} from './useArchive'
 import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { communityScope } from './useCommunityFeed'
 import { useSiteBack } from './useSiteBack'
 import HomeCoverCarousel from './HomeCoverCarousel.vue'
+import MusicWidget from './MusicWidget.vue'
 import DanmakuChannel from './DanmakuChannel.vue'
 import EmbeddedVideoPlayer from './EmbeddedVideoPlayer.vue'
 import SiteHelp from './SiteHelp.vue'
@@ -489,13 +490,7 @@ function cancelPull() {
    <span>把我们的故事，留在这里。</span>
   </footer>
   </main>
-  <div class="music-widget">
-   <button type="button" class="music-disc" @click="toggleMusic" :aria-label="music ? '暂停背景音乐' : '播放背景音乐'">
-    <el-icon><component :is="music ? VideoPause : VideoPlay" /></el-icon>
-   </button>
-   <div><strong>广播之花</strong><small aria-live="polite">{{ musicStatus }}</small></div>
-   <button type="button" class="text-button" @click="mute">{{ muted ? '取消静音' : '静音' }}</button>
-  </div>
+  <MusicWidget :playing="music" :muted="muted" :status="musicStatus" @toggle="toggleMusic" @mute="mute" />
  </div>
  <UploadDialog v-if="uploadOpen && user" ref="uploadDialog" v-model="uploadOpen" :year="year" :column="column"
    :limits="uploadLimits" :batch-limit="uploadBatchLimit" @uploaded="uploaded" />

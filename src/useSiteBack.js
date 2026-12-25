@@ -3,7 +3,7 @@ import { onMounted, onUnmounted, watch } from 'vue'
 const historyKey = 'shengyingNavigation'
 const edgeWidth = 28
 const swipeDistance = 64
-const nativeControls = 'input, textarea, select, [contenteditable], video, audio, [role="slider"]'
+const nativeControls = 'input, textarea, select, [contenteditable], video, audio, [role="slider"], .music-widget'
 
 function sharedDepth(first, second) {
   let depth = 0
