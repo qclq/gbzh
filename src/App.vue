@@ -343,7 +343,7 @@ function cancelPull() {
   </div>
  </div>
  <div v-else class="app-shell">
-  <aside class="sidebar"><div class="brand"><span class="brand-icon">声</span><div>声影<span>播音中心影像纪念馆</span></div></div><div v-if="registered !== null" class="registered-count">注册人数 {{ registered }}</div><div class="nav-label">我们的记忆 / MEMORIES</div><button class="nav-item" :class="{active:!['admin', 'chat'].includes(page)}" @click="page='years'"><el-icon><FolderOpened/></el-icon> 影像纪念馆 <span>↗</span></button><button class="nav-item" :class="{active:page==='chat'}" @click="page='chat'"><el-icon><ChatDotRound/></el-icon> 聊天室</button><button v-if="admin" class="nav-item" :class="{active:page==='admin'}" @click="page='admin'"><el-icon><User/></el-icon> 管理工作台 <b>{{pending}}</b></button><div class="side-note"><p>让声音有迹可循，<br>让青春有处安放。</p><div class="line-art" aria-hidden="true"><i v-for="(height,index) in [8,16,11,22,13,27,19,12,24,15,9,18]" :key="index" :style="{height:height+'px'}"></i></div><small>始于 1999，故事仍在继续</small></div><div class="sidebar-bottom"><div class="avatar">{{user.name.slice(-2)}}</div><div><strong>{{user.name}}</strong><small>{{admin?'管理员':'播音中心 · 成员'}}</small></div><button v-if="!admin" class="icon-button" @click="passwordOpen=true" aria-label="修改密码" title="修改密码"><el-icon><Lock/></el-icon></button><button class="icon-button" @click="logout" aria-label="退出登录"><el-icon><SwitchButton/></el-icon></button></div></aside>
+  <aside class="sidebar"><div class="brand"><span class="brand-icon">声</span><div>声影<span>播音中心影像纪念馆</span></div></div><div class="nav-label">我们的记忆 / MEMORIES</div><button class="nav-item" :class="{active:!['admin', 'chat'].includes(page)}" @click="page='years'"><el-icon><FolderOpened/></el-icon> 影像纪念馆 <span>↗</span></button><button class="nav-item" :class="{active:page==='chat'}" @click="page='chat'"><el-icon><ChatDotRound/></el-icon> 聊天室</button><button v-if="admin" class="nav-item" :class="{active:page==='admin'}" @click="page='admin'"><el-icon><User/></el-icon> 管理工作台 <b>{{pending}}</b></button><div class="side-note"><p>让声音有迹可循，<br>让青春有处安放。</p><div class="line-art" aria-hidden="true"><i v-for="(height,index) in [8,16,11,22,13,27,19,12,24,15,9,18]" :key="index" :style="{height:height+'px'}"></i></div><small>始于 1999，故事仍在继续</small></div><div class="sidebar-bottom"><div class="avatar">{{user.name.slice(-2)}}</div><div><strong>{{user.name}}</strong><small>{{admin?'管理员':'播音中心 · 成员'}}</small></div><button v-if="!admin" class="icon-button" @click="passwordOpen=true" aria-label="修改密码" title="修改密码"><el-icon><Lock/></el-icon></button><button class="icon-button" @click="logout" aria-label="退出登录"><el-icon><SwitchButton/></el-icon></button></div></aside>
   <nav class="mobile-navigation" aria-label="站点导航">
    <button type="button" class="text-button" :aria-current="!['admin', 'chat'].includes(page) ? 'page' : undefined" @click="page='years'">影像纪念馆</button>
    <button type="button" class="text-button" :aria-current="page==='chat' ? 'page' : undefined" @click="page='chat'">聊天室</button>
@@ -356,7 +356,13 @@ function cancelPull() {
      <button type="button" class="text-button theme-trigger" aria-haspopup="dialog" @click="themeOpen = true">
       <el-icon aria-hidden="true"><Brush /></el-icon> 页面主题
      </button>
-     <div class="header-right"><span class="live-dot"></span> 青春永不散场 <el-button text :loading="refreshing" @click="refreshPage">刷新页面数据</el-button></div>
+     <div class="header-right">
+      <div class="header-status">
+       <span class="header-motto"><span class="live-dot" aria-hidden="true"></span>青春永不散场</span>
+       <span v-if="registered !== null" class="registered-count">注册人数 {{ registered }}</span>
+      </div>
+      <el-button text :loading="refreshing" @click="refreshPage">刷新页面数据</el-button>
+     </div>
     </div>
    </header>
   <div v-if="pull || refreshing" class="refresh-status" role="status">{{ refreshing ? "正在刷新…" : pull >= 72 ? "松开刷新" : "下拉刷新" }}</div>

@@ -614,6 +614,19 @@ header {
   color: var(--ink-subtle);
 }
 
+.header-status {
+  display: grid;
+  justify-items: end;
+  gap: 3px;
+}
+
+.header-motto {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
 .live-dot {
   width: 6px;
   height: 6px;
@@ -1936,7 +1949,14 @@ footer {
     padding: 0 20px;
   }
   .header-right {
+    gap: 4px;
+  }
+  .header-motto {
     display: none;
+  }
+  .header-right .el-button {
+    font-size: 12px;
+    padding-inline: 4px;
   }
   .content {
     padding: 28px 20px 75px;
@@ -2076,17 +2096,6 @@ footer {
 }
 
 @media (max-width: 700px) {
-  header .header-right {
-    display: flex;
-    font-size: 0;
-  }
-  header .header-right .live-dot {
-    display: none;
-  }
-  header .header-right .el-button {
-    font-size: 12px;
-    padding-inline: 4px;
-  }
   .community-section,
   .community-recommendations {
     padding: 14px;
