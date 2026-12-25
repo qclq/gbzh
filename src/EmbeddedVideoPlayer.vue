@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import hlsWorkerUrl from 'hls.js/dist/hls.worker.js?url'
 import { signedFragmentLoader } from './hlsSignedFragments.js'
 
-const props = defineProps({ src: String, poster: String, title: String, playback: Object, hlsUrl: String })
+const props = defineProps({ src: String, mime: String, poster: String, title: String, playback: Object, hlsUrl: String })
 const emit = defineEmits(['player'])
 
 const video = ref(null)
@@ -11,8 +11,9 @@ const mobilePlayback = matchMedia('(pointer: coarse)').matches || navigator.conn
 const firstQuality = mobilePlayback ? '360p' : '720p'
 const quality = ref(firstQuality)
 const adaptive = ref(props.hlsUrl ? 'loading' : '')
+const needsConversion = computed(() => !props.playback && props.mime && video.value && !video.value.canPlayType(props.mime))
 const source = computed(() => {
-  if (adaptive.value === 'loading' || adaptive.value === 'mse') return undefined
+  if (needsConversion.value || adaptive.value === 'loading' || adaptive.value === 'mse') return undefined
   if (adaptive.value === 'native' && quality.value === 'auto') {
     const url = new URL(props.hlsUrl, location.href)
     if (mobilePlayback) url.searchParams.set('start', firstQuality)
@@ -171,10 +172,11 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="video-player">
-    <video ref="video" :src="source" :poster="poster" :aria-label="title" preload="metadata" playsinline controls
+    <video ref="video" :src="source" :poster="poster" :aria-label="title" preload="metadata" playsinline :controls="!needsConversion"
       @waiting="showBuffering" @playing="clearNotice" @pause="playbackPaused" @ended="clearNotice"
       @error="playbackError" @loadedmetadata="restorePosition" />
-    <div v-if="playback || state" class="video-actions">
+    <p v-if="needsConversion" role="status">此格式需要转码后播放，播放版就绪后会自动加载。</p>
+    <div v-else-if="playback || state" class="video-actions">
       <select v-if="playback && adaptive !== 'loading'" aria-label="播放清晰度" :value="quality" @change="restart($event.target.value)">
         <option v-if="adaptive" value="auto">自动</option>
         <option value="720p">720p 高清</option>

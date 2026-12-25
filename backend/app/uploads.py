@@ -18,8 +18,9 @@ BATCH_LIMIT = 30
 CHUNK_SIZE = 5 * 1024 * 1024
 LIMITS = {'video': 3 * 1024**3, 'image': 1024**3, 'audio': 1024**3}
 SUFFIXES = {
-    **dict.fromkeys(('.jpg', '.jpeg', '.png', '.webp', '.gif'), 'image'),
-    **dict.fromkeys(('.mp4', '.webm', '.mov'), 'video'),
+    **dict.fromkeys(('.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic', '.heif', '.avif', '.bmp', '.tif', '.tiff'), 'image'),
+    **dict.fromkeys(('.mp4', '.webm', '.mov', '.m4v', '.mkv', '.avi', '.wmv', '.flv', '.mpg', '.mpeg',
+                     '.ts', '.mts', '.m2ts', '.3gp', '.3g2'), 'video'),
     **dict.fromkeys(('.mp3', '.wav', '.aac', '.m4a'), 'audio'),
 }
 log = logging.getLogger(__name__)

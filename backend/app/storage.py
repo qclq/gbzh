@@ -10,6 +10,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 from fastapi import HTTPException
 from PIL import Image, ImageOps, UnidentifiedImageError
+from pillow_heif import register_heif_opener
 
 
 RAINYUN_PREFIX = 'rainyun/'
@@ -182,21 +183,43 @@ class Storage:
         client.delete_object(Bucket=bucket, Key=key)
 
 
+register_heif_opener(thumbnails=False)
 IMAGE_TYPES = {'JPEG': 'image/jpeg', 'PNG': 'image/png', 'WEBP': 'image/webp', 'GIF': 'image/gif'}
-MEDIA_MIMES = {'video/mp4', 'video/quicktime', 'video/webm', 'audio/mpeg',
-    'audio/wav', 'audio/x-wav', 'audio/aac', 'audio/x-m4a', 'audio/mp4', 'audio/webm'}
+ARCHIVE_IMAGE_TYPES = {**IMAGE_TYPES, 'BMP': 'image/bmp', 'TIFF': 'image/tiff',
+                       'AVIF': 'image/avif', 'HEIF': 'image/heic'}
+IMAGE_BRANDS = {b'heic', b'heix', b'hevc', b'hevx', b'mif1', b'msf1', b'avif', b'avis'}
+VIDEO_FORMATS = {'mov': 'video/mp4', 'matroska': 'video/x-matroska', 'avi': 'video/x-msvideo',
+                 'asf': 'video/x-ms-asf', 'flv': 'video/x-flv', 'mpeg': 'video/mpeg', 'mpegts': 'video/mp2t'}
+MEDIA_FORMATS = ','.join((*VIDEO_FORMATS, 'mp3', 'wav', 'aac'))
+AUDIO_MIMES = {'audio/mpeg', 'audio/wav', 'audio/x-wav', 'audio/aac', 'audio/x-m4a', 'audio/mp4', 'audio/webm'}
+
+
+def video_mime(container, mime, brand):
+    if container == 'mov':
+        if brand.startswith(b'3gp'):
+            return 'video/3gpp'
+        if brand.startswith(b'3g2'):
+            return 'video/3gpp2'
+        if mime in ('video/quicktime', 'video/x-m4v'):
+            return mime
+    if container == 'matroska' and mime == 'video/webm':
+        return mime
+    return VIDEO_FORMATS[container]
 
 
 def inspect_media(path: Path):
     """Determine type from actual bytes. SVG/HTML and fake extensions are rejected."""
     mime = magic.from_file(str(path), mime=True)
-    thumb = path.with_suffix('.jpg')
-    if mime.startswith('image/'):
+    # Older libmagic databases report HEIC, AVIF and transport streams as generic binary.
+    with path.open('rb') as file:
+        header = file.read(12)
+    brand = header[8:12] if header[4:8] == b'ftyp' else b''
+    if mime.startswith('image/') or brand in IMAGE_BRANDS:
         try:
-            with Image.open(path) as picture:
-                detected = IMAGE_TYPES.get(picture.format)
-                if not detected:
-                    raise ValueError('unsupported image')
+            with Image.open(path, formats=tuple(ARCHIVE_IMAGE_TYPES)) as picture:
+                detected = ARCHIVE_IMAGE_TYPES[picture.format]
+                if picture.format == 'HEIF' and picture.get_format_mimetype() == 'image/heif':
+                    detected = 'image/heif'
                 picture.verify()
             with Image.open(path) as picture:
                 picture = ImageOps.exif_transpose(picture)
@@ -207,25 +230,31 @@ def inspect_media(path: Path):
             return 'image', detected, thumb
         except (ValueError, OSError, SyntaxError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
             raise HTTPException(415, '图片格式不支持或文件已损坏') from exc
-    if mime not in MEDIA_MIMES:
-        raise HTTPException(415, '仅支持 JPG、PNG、WebP、GIF、MP4、WebM、MOV、MP3、WAV、AAC、M4A')
+    if not (mime.startswith(('video/', 'audio/')) or mime in ('application/octet-stream', 'application/x-matroska')):
+        raise HTTPException(415, '文件格式不支持，请查看上传窗口中的支持格式')
     try:
         # No network protocols: hostile containers cannot ask ffprobe to fetch remote URLs.
         result = subprocess.run(['ffprobe', '-v', 'error', '-protocol_whitelist', 'file,pipe',
-            '-show_streams', '-of', 'json', str(path)], capture_output=True, timeout=30, check=True)
-        streams = json.loads(result.stdout)['streams']
+            '-format_whitelist', MEDIA_FORMATS,
+            '-show_entries', 'format=format_name:stream=codec_type:stream_disposition=attached_pic',
+            '-of', 'json', str(path)], capture_output=True, timeout=30, check=True)
+        probe = json.loads(result.stdout)
+        streams = probe['streams']
+        container = probe['format']['format_name'].split(',')[0]
         video = any(s.get('codec_type') == 'video' and not s.get('disposition', {}).get('attached_pic') for s in streams)
         audio = any(s.get('codec_type') == 'audio' for s in streams)
-        if not (video or audio):
-            raise ValueError('no playable streams')
         if video:
+            mime = video_mime(container, mime, brand)
+            thumb = path.with_suffix('.jpg')
             subprocess.run(['ffmpeg', '-v', 'error', '-protocol_whitelist', 'file,pipe', '-i', str(path),
-                '-frames:v', '1', '-vf', 'scale=800:-2', '-y', str(thumb)],
+                '-map', '0:V:0', '-frames:v', '1', '-vf', 'scale=800:-2', '-y', str(thumb)],
                 capture_output=True, timeout=30, check=True)
-        if not video and mime == 'video/mp4':
-            mime = 'audio/mp4'
-        if not video and mime == 'video/webm':
-            mime = 'audio/webm'
-        return ('video' if video else 'audio'), mime, (thumb if thumb.exists() else None)
+            if not thumb.exists():
+                raise ValueError('no video frame')
+            return 'video', mime, thumb
+        mime = {'video/mp4': 'audio/mp4', 'video/webm': 'audio/webm'}.get(mime, mime)
+        if not audio or mime not in AUDIO_MIMES:
+            raise ValueError('unsupported audio')
+        return 'audio', mime, None
     except (subprocess.SubprocessError, ValueError, KeyError) as exc:
         raise HTTPException(415, '音视频文件无法识别或已损坏') from exc

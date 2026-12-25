@@ -13,7 +13,7 @@ export function useArchive() {
   const registrationYears = ref([]), archiveYears = ref(null)
   const query = ref(''), filter = ref('image'), selected = ref(null), mediaUrl = ref('')
   const uploadOpen = ref(false), authBusy = ref(false), connectionError = ref('')
-  const columnConfig = ref(null), uploadLimits = ref({}), liveUpdate = ref(null)
+  const columnConfig = ref(null), uploadLimits = ref({}), uploadExtensions = ref({}), liveUpdate = ref(null)
   const registered = ref(null), uploadBatchLimit = ref(30)
   const totals = ref({}), kindCounts = ref({}), refreshing = ref(false)
   const homeCovers = ref({ version: -1, covers: [] })
@@ -48,6 +48,13 @@ export function useArchive() {
   const counts = computed(() => Object.values(kindCounts.value).reduce((sum, value) => sum + value, 0))
   const comments = computed(() => data.value.comments.filter(c => c.media === selected.value?.id))
   const pending = computed(() => data.value.users.filter(u => u.status === 'pending').length)
+
+  watch([galleryItems, () => data.value.media], ([gallery, library]) => {
+    const current = selected.value
+    if (current?.type !== 'video' || current.playback) return
+    const updated = (page.value === 'admin' ? library : gallery).find(item => item.id === current.id)
+    if (updated?.playback) selected.value = updated
+  })
 
   let sessionVersion = 0, pageVersion = 0, commentsVersion = 0
   let stream = null, eventTimer = null, filterTimer = null, bootstrapTimer = null, statsTimer = null
@@ -343,6 +350,7 @@ export function useArchive() {
       ])
       registrationYears.value = config.years; columnConfig.value = config.column_config; uploadLimits.value = config.upload_limits
       uploadBatchLimit.value = config.upload_batch_limit
+      uploadExtensions.value = config.upload_extensions
       if (account) enter(account, savedView(account))
       else resetSession()
     } catch (error) {
@@ -609,7 +617,7 @@ export function useArchive() {
     resetSession({ keepView: true })
   })
   return { data, user, page, authMode, admin, year, column, registrationYears, archiveYears, query, filter, selected, mediaUrl,
-    uploadOpen, uploadLimits, uploadBatchLimit, uploaded, registered, authBusy, connectionError, bootstrap,
+    uploadOpen, uploadLimits, uploadExtensions, uploadBatchLimit, uploaded, registered, authBusy, connectionError, bootstrap,
     rememberAccount, updateRememberedAccount, setAuthMode, passwordOpen, passwordBusy,
     passwordForm, changePassword, clearPasswordForm, updateMemberAccess,
     columnConfig, registrationColumns, columnChoices, historicColumns, memberArchive, liveUpdate, refreshing, syncView,

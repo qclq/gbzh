@@ -42,7 +42,8 @@ from .community import install_community
 from .home_covers import install_home_covers
 from .runtime import Runtime
 from .schema import initialize_database
-from .uploads import BATCH_LIMIT, CHUNK_SIZE, LIMITS, clean_expired, clear_unfinished_objects, store_completed, validate_upload
+from .uploads import (BATCH_LIMIT, CHUNK_SIZE, LIMITS, SUFFIXES, clean_expired, clear_unfinished_objects,
+                      store_completed, validate_upload)
 from .video_playback import ENCODING_VERSION, PROFILES, playback_key, playback_objects, playback_prefix, playlist_bandwidth
 
 MAX_SIZE = max(LIMITS.values())
@@ -425,7 +426,7 @@ def create_app(settings=None, engine=None, storage=None):
     @app.get('/api/config')
     def config():
         return {'years': ARCHIVE_YEARS, 'columns': LEGACY_COLUMNS,
-            'column_config': column_config(), 'upload_limits': LIMITS,
+            'column_config': column_config(), 'upload_limits': LIMITS, 'upload_extensions': SUFFIXES,
             'max_upload_size': MAX_SIZE, 'chunk_size': CHUNK_SIZE, 'upload_batch_limit': BATCH_LIMIT}
 
     @app.get('/api/stats')

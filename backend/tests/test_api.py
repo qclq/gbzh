@@ -227,6 +227,38 @@ def test_registration_audit_permissions_and_logout(tmp_path):
         assert client.get('/api/auth/me').status_code == 401
 
 
+@pytest.mark.parametrize(('filename', 'format_name', 'mime'), [
+    ('phone.HEIC', 'HEIF', 'image/heic'),
+    ('photo.avif', 'AVIF', 'image/avif'),
+    ('scan.tiff', 'TIFF', 'image/tiff'),
+    ('photo.bmp', 'BMP', 'image/bmp'),
+])
+def test_new_photo_formats_keep_original_and_publish_webp_preview(tmp_path, monkeypatch, filename, format_name, mime):
+    client, _ = make_client(tmp_path)
+    raw = BytesIO()
+    Image.new('RGB', (20, 12), 'green').save(raw, format=format_name)
+    payload = raw.getvalue()
+    if format_name in ('HEIF', 'AVIF'):
+        monkeypatch.setattr('app.storage.magic.from_file', lambda *args, **kwargs: 'application/octet-stream')
+    with client:
+        assert admin_login(client).status_code == 200
+        extensions = client.get('/api/config').json()['upload_extensions']
+        assert extensions[Path(filename).suffix.lower()] == 'image'
+        assert extensions['.jpeg'] == 'image' and extensions['.wav'] == 'audio'
+        intent = {'filename': filename, 'title': '照片', 'year': 2024, 'column': '总',
+                  'size': len(payload), 'sha256': hashlib.sha256(payload).hexdigest()}
+        upload_id = post(client, '/api/uploads', intent).json()['id']
+        assert client.put(f'/api/uploads/{upload_id}/parts/0', files={'file': ('chunk', payload)},
+                          headers=HEADERS).status_code == 200
+        media = client.post(f'/api/uploads/{upload_id}/complete', headers=HEADERS).json()
+        assert (media['type'], media['mime']) == ('image', mime)
+        assert client.get(media['download_url']).content == payload
+        preview = client.get(media['url'])
+        assert preview.headers['content-type'] == 'image/webp'
+        with Image.open(BytesIO(preview.content)) as image:
+            assert image.format == 'WEBP' and image.size == (20, 12)
+
+
 def test_upload_resume_media_comments_and_ownership(tmp_path):
     client, storage = make_client(tmp_path)
     image = Image.new('RGB', (20, 20), 'green')

@@ -7,21 +7,24 @@ import 'element-plus/es/components/upload/style/css'
 import { api, uploadMedia } from './api'
 
 const props = defineProps({
-  modelValue: Boolean, year: Number, column: String, limits: Object, batchLimit: Number,
+  modelValue: Boolean, year: Number, column: String, limits: Object, extensions: Object, batchLimit: Number,
 })
 const emit = defineEmits(['update:modelValue', 'uploaded'])
 const queue = ref([])
 const active = computed(() => queue.value.some(row => row.status === 'active' || row.status === 'waiting'))
-const extensions = {
-  jpg: 'image', jpeg: 'image', png: 'image', webp: 'image', gif: 'image',
-  mp4: 'video', mov: 'video', webm: 'video',
-  mp3: 'audio', wav: 'audio', m4a: 'audio', aac: 'audio',
-}
+const accept = computed(() => Object.keys(props.extensions).join(','))
+const formats = computed(() => {
+  const groups = { image: [], video: [], audio: [] }
+  for (const [suffix, type] of Object.entries(props.extensions)) {
+    groups[type].push(suffix.slice(1).toUpperCase())
+  }
+  return groups
+})
 let workers = 0
 
 function selectFile(file) {
   const raw = file.raw
-  const type = extensions[raw.name.split('.').at(-1).toLowerCase()]
+  const type = props.extensions[raw.name.slice(raw.name.lastIndexOf('.')).toLowerCase()]
   if (!type || !raw.size || raw.size > props.limits?.[type]) {
     ElMessage.warning(`${raw.name} 的格式或容量不受支持`)
     return
@@ -130,12 +133,18 @@ defineExpose({ active })
     :close-on-press-escape="!active" :show-close="!active" title="收藏新的瞬间" width="min(560px, 94vw)">
     <p class="upload-context">归档至 {{ year }} 级 / {{ column === '总' ? '年级总览' : column }}</p>
     <el-upload drag multiple :auto-upload="false" :show-file-list="false" :on-change="selectFile"
-      accept=".jpg,.jpeg,.png,.webp,.gif,.mp4,.webm,.mov,.mp3,.wav,.aac,.m4a">
+      :accept="accept">
       <el-icon class="upload-icon"><Plus /></el-icon>
       <h3>拖入文件，或点击多选</h3>
       <p>可混选照片、视频和音频，每批最多 {{ batchLimit }} 个。上传后按媒体类型自动归档。</p>
       <p>视频最大 3 GB，图片和音频最大 1 GB。</p>
     </el-upload>
+    <details class="upload-context">
+      <summary>查看支持的格式</summary>
+      <p>图片 {{ formats.image.join('、') }}</p>
+      <p>视频 {{ formats.video.join('、') }}</p>
+      <p>音频 {{ formats.audio.join('、') }}</p>
+    </details>
     <ul class="upload-queue">
       <li v-for="row in queue" :key="row.id">
         <el-input v-if="row.status === 'ready'" v-model="row.title" maxlength="120" aria-label="影像标题" />
@@ -158,3 +167,13 @@ defineExpose({ active })
     </template>
   </el-dialog>
 </template>
+
+<style scoped>
+details {
+  margin-block: 12px;
+  line-height: 1.7;
+}
+summary {
+  cursor: pointer;
+}
+</style>
